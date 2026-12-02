@@ -77,6 +77,12 @@ _COMP2RANGE_PREQ_TTEM = [100, 100, 100, 100, 100]
 # docs/deviations_from_matlab.md).
 
 
+def _described(fn, expr):
+    """Attach the formula as text (``fn.expr``) for messages about the spec."""
+    fn.expr = expr
+    return fn
+
+
 def _two_regime(n_prereq, base_table, preq_table):
     """Danish two-regime ``range_model``: ``base_table`` for the Quaternary
     layers ``0 .. n_prereq-1``, ``preq_table`` from ``n_prereq`` onward.
@@ -123,7 +129,7 @@ def paces_spec(n_prereq: int) -> ThemeSpec:
         # var0 = (0.5 * max(2, 0.25*depth))^2 ; kernel = 75 ; DOI fixed at 18.
         var0_fn=lambda a: (0.5 * np.fmax(2.0, 0.25 * a["depth"])) ** 2,
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
-        mask_fn=lambda a: 18.0 < a["depth"],
+        mask_fn=_described(lambda a: 18.0 < a["depth"], "18 < depth"),
     )
 
 
@@ -152,6 +158,10 @@ def pacep_spec(
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_pacep_post_reduce,
         missing_doi="fill",
+        missing_doi_fill=(
+            "15 m, an interpretation inherited from the Danish national "
+            "model (get_PACEP_theme.m)"
+        ),
     )
 
 
@@ -195,6 +205,11 @@ def mep_spec(
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_make_mep_post_reduce(doi_fill),
         missing_doi="fill",
+        missing_doi_fill=(
+            f"the mean doi of the theme's points ({doi_fill:.4g} m), an "
+            "interpretation inherited from the Danish national model "
+            "(get_MEP_theme.m)"
+        ),
     )
 
 
@@ -306,7 +321,7 @@ def refseis_spec(n_prereq: int, active_layers) -> ThemeSpec:
         # var0 = (0.5*15)^2 = 56.25 constant ; kernel = 1 ; mask thin layers.
         var0_fn=lambda a: np.full_like(a["thick"], (0.5 * 15.0) ** 2),
         kernel_fn=lambda a: np.full_like(a["thick"], 1.0),
-        mask_fn=lambda a: a["thick"] < 100.0,
+        mask_fn=_described(lambda a: a["thick"] < 100.0, "thick < 100"),
         active_layers=active_layers,
     )
 

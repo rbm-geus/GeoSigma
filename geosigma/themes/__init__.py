@@ -71,6 +71,7 @@ from .spec_io import (
     load_spec_yaml,
 )
 from .combine import (
+    ChoiceWarning,
     GeoSigmaWarning,
     apply_floor,
     combine_variances,
@@ -119,6 +120,7 @@ __all__ = [
     "combine_variances",
     "constant_prior",
     "GeoSigmaWarning",
+    "ChoiceWarning",
     "minimum_map",
     "apply_floor",
     "corr_map",

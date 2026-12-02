@@ -273,6 +273,10 @@ class ThemeSpec:
     #: dropping most of the theme. Raise it (up to ``1.0``) when the loss is
     #: intended. Not used with ``missing_doi="fill"``.
     max_missing_doi_fraction: float = 0.5
+    #: For ``missing_doi="fill"``: what the missing ``doi`` is filled with, in
+    #: words, for the :class:`~geosigma.themes.combine.ChoiceWarning` sent
+    #: when the data have points without ``doi`` (e.g. ``"15 m"``).
+    missing_doi_fill: str = ""
 
     def __post_init__(self):
         if self.missing_doi not in MISSING_DOI_POLICIES:
@@ -712,11 +716,13 @@ def _check_doi(spec, data, n_layers):
     depending on ``spec.missing_doi`` and ``spec.max_missing_doi_fraction``.
     ``"fill"`` leaves them to the spec's ``post_reduce_fn``.
     """
-    if "doi" not in spec.attributes:
-        return data
     import warnings
 
-    from .combine import GeoSigmaWarning
+    from .combine import ChoiceWarning, GeoSigmaWarning
+
+    if "doi" not in spec.attributes:
+        _warn_ignored_doi(spec, data)
+        return data
 
     n_points = np.asarray(data.xs).size
     absent = "doi" not in data.attributes
@@ -741,9 +747,22 @@ def _check_doi(spec, data, n_layers):
             )
 
     n_missing = int(missing.sum())
-    if spec.missing_doi == "fill" or n_missing == 0:
+    if n_missing == 0:
         return data
     share = n_missing / n_points
+    if spec.missing_doi == "fill":
+        how = spec.missing_doi_fill or "a value set by the spec's post_reduce_fn"
+        warnings.warn(
+            f"theme {spec.name!r}: {n_missing} of {n_points} data point(s) "
+            f"({share:.1%}) have no doi (NaN). The spec fills it with {how}. "
+            "It is not a property of the data. Instead, "
+            "supply doi for those points, set missing_doi='omit' or 'raise' "
+            "(e.g. dataclasses.replace(spec, missing_doi='omit')), or write "
+            "your own spec. See docs/theme_format.md.",
+            ChoiceWarning,
+            stacklevel=3,
+        )
+        return data
     if absent:
         count = (
             f"the data have no 'doi' attribute, so all {n_points} data points lack one"
@@ -791,4 +810,36 @@ def _check_doi(spec, data, n_layers):
         ys=np.asarray(data.ys)[keep],
         attributes=attributes,
         complexity=data.complexity,
+    )
+
+
+def _warn_ignored_doi(spec, data):
+    """Say so when the data carry ``doi`` values that the spec does not use.
+
+    For a spec without ``doi`` in its attributes (e.g. PACES, which masks at a
+    fixed depth), the mask alone decides which boundaries the method can see.
+    """
+    doi = data.attributes.get("doi")
+    if doi is None:
+        return
+    doi = np.asarray(doi, dtype=float)
+    if doi.size == 0 or not np.isfinite(doi).any():
+        return
+    import warnings
+
+    from .combine import ChoiceWarning
+
+    n_points = np.asarray(data.xs).size
+    n_doi = int(np.isfinite(doi.reshape(n_points, -1)).any(axis=1).sum())
+    expr = getattr(spec.mask_fn, "expr", None)
+    criterion = f"its mask, {expr!r}" if expr else "its mask"
+    warnings.warn(
+        f"theme {spec.name!r}: the data carry doi for {n_doi} of {n_points} "
+        f"data point(s), but the spec does not use doi; the doi values are "
+        f"ignored. Which boundaries the method can see is decided by "
+        f"{criterion}, instead. To use the doi, write your own spec whose "
+        "attributes include doi and whose mask reads it, e.g. 'doi < depth'. "
+        "See docs/theme_format.md.",
+        ChoiceWarning,
+        stacklevel=4,
     )

@@ -14,7 +14,13 @@ import warnings
 import numpy as np
 import pytest
 
-from geosigma.themes import GeoSigmaWarning, ThemeData, ThemeSpec, build_theme
+from geosigma.themes import (
+    ChoiceWarning,
+    GeoSigmaWarning,
+    ThemeData,
+    ThemeSpec,
+    build_theme,
+)
 from geosigma.themes import base
 from geosigma.themes import themes as theme_specs
 
@@ -181,7 +187,7 @@ def test_spec_without_doi_ignores_the_rule():
 
 @pytest.mark.parametrize("which", ["pacep", "mep"])
 def test_fill_specs_are_unchanged(which, monkeypatch):
-    """PACEP and MEP keep points without doi and fill per cell, as before."""
+    """PACEP and MEP keep points without doi and fill them, as before (and say so)."""
     doi = np.array([50.0, np.nan, np.nan, np.nan, 30.0])  # above the threshold
     if which == "pacep":
         spec = theme_specs.pacep_spec(n_prereq=2)
@@ -190,7 +196,7 @@ def test_fill_specs_are_unchanged(which, monkeypatch):
         spec = theme_specs.mep_spec(n_prereq=2, doi_fill=40.0)
         data = _data(doi, mep_type=np.array([1.0, 0.0, 1.0, 0.0, 1.0]))
     assert spec.missing_doi == "fill"
-    with _no_geosigma_warnings():
+    with pytest.warns(ChoiceWarning, match="3 of 5 data point"):
         g = _build(data, spec)
     g_unchecked = _unchecked(monkeypatch, data, spec)
     np.testing.assert_array_equal(g, g_unchecked)
