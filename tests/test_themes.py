@@ -669,11 +669,15 @@ def test_log_specs_mask_boundaries_below_log_reach(factory):
     grid = build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
     assert np.all(grid[:, :, 1] == NODATA_VARIANCE)
     assert np.all(grid[:, :, [0, 2]] < NODATA_VARIANCE)
-    # A missing reach (NaN) masks nothing, and build_theme warns about it.
+    # A log without a reach (NaN) is not used: with the default threshold the
+    # only log's loss stops the run; with the threshold raised it is omitted.
     data.attributes["doi"] = np.array([np.nan])
-    with pytest.warns(GeoSigmaWarning, match="have no doi"):
-        grid = build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
-    assert np.all(grid < NODATA_VARIANCE)
+    with pytest.raises(ValueError, match="max_missing_doi_fraction"):
+        build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
+    spec = dataclasses.replace(factory(n_prereq=3), max_missing_doi_fraction=1.0)
+    with pytest.warns(GeoSigmaWarning, match="omitted"):
+        grid = build_theme(data, spec, grid_x, grid_y, 3)
+    assert np.all(grid == NODATA_VARIANCE)
 
 
 @pytest.mark.parametrize(

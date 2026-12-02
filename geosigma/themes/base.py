@@ -251,7 +251,50 @@ class ThemeSpec:
     #: see :data:`~geosigma.themes.certainty_functions.LEGACY_CERTAINTY_FUNCTIONS`)
     #: as ``cert_fun_name``. Only for reproducing MATLAB runs.
     allow_legacy_cert_fun: bool = False
+    #: What to do with data points that have no ``doi`` (NaN), for a spec that
+    #: reads ``doi`` (``"doi"`` in ``attributes``); ignored otherwise. Checked
+    #: per data point, before the window pass:
+    #:
+    #: * ``"omit"`` (default) -- leave those points out, with a
+    #:   :class:`~geosigma.themes.combine.GeoSigmaWarning` giving the count and
+    #:   share. Without a ``doi`` the spec cannot tell which boundaries a point
+    #:   sees, and GeoSigma never makes one up.
+    #: * ``"raise"`` -- stop with a ``ValueError`` before anything is computed.
+    #: * ``"fill"`` -- keep them; the spec's ``post_reduce_fn`` fills the
+    #:   missing ``doi`` per cell after the window pass. Requires a
+    #:   ``post_reduce_fn``. Only the Danish PACEP and MEP specs use it.
+    #:
+    #: When ``doi`` is given per layer, a point counts as missing if any layer
+    #: lacks it.
+    missing_doi: str = "omit"
+    #: Largest share of the data points that ``"omit"`` may remove. When more
+    #: points lack ``doi`` -- including when the ``doi`` attribute is absent or
+    #: empty -- :func:`build_theme` raises a ``ValueError`` instead of silently
+    #: dropping most of the theme. Raise it (up to ``1.0``) when the loss is
+    #: intended. Not used with ``missing_doi="fill"``.
+    max_missing_doi_fraction: float = 0.5
 
+    def __post_init__(self):
+        if self.missing_doi not in MISSING_DOI_POLICIES:
+            raise ValueError(
+                f"ThemeSpec {self.name!r}: missing_doi must be one of "
+                f"{MISSING_DOI_POLICIES}, got {self.missing_doi!r}"
+            )
+        if self.missing_doi == "fill" and self.post_reduce_fn is None:
+            raise ValueError(
+                f"ThemeSpec {self.name!r}: missing_doi='fill' needs a "
+                "post_reduce_fn that fills the missing doi after the window pass"
+            )
+        frac = float(self.max_missing_doi_fraction)
+        if not 0.0 <= frac <= 1.0:
+            raise ValueError(
+                f"ThemeSpec {self.name!r}: max_missing_doi_fraction must lie in "
+                f"[0, 1], got {self.max_missing_doi_fraction!r}"
+            )
+
+
+#: Allowed values of :attr:`ThemeSpec.missing_doi`.
+MISSING_DOI_POLICIES = ("omit", "raise", "fill")
 
 _REDUCERS = ("mean", "min", "max", "first")
 
@@ -545,10 +588,21 @@ def build_theme(
     Raises
     ------
     ValueError
-        If ``grid_x`` or ``grid_y`` is not strictly ascending.
+        If ``grid_x`` or ``grid_y`` is not strictly ascending. For a spec
+        that reads ``doi``: if a data point has no ``doi`` and the spec has
+        ``missing_doi="raise"``, or if more than ``max_missing_doi_fraction``
+        of the points have none (see :class:`ThemeSpec`).
+
+    Warns
+    -----
+    GeoSigmaWarning
+        When data points without ``doi`` are omitted, and when points have
+        ``doi <= 0`` (kept as they are).
     """
     grid_x = require_ascending("grid_x", grid_x)
     grid_y = require_ascending("grid_y", grid_y)
+
+    data = _check_doi(spec, data, n_layers)
 
     local_dist, attrs = window_fn(
         data.xs,
@@ -596,7 +650,6 @@ def build_theme(
         grid[:, :, ~active] = NODATA_VARIANCE
 
     _warn_nonpositive_inputs(spec, data, var0map, local_dist, mask, active, n_layers)
-    _warn_missing_doi(spec, data, attrs, grid, n_layers)
     return grid
 
 
@@ -648,33 +701,94 @@ def _warn_nonpositive_inputs(spec, data, var0map, local_dist, mask, active, n_la
         )
 
 
-def _warn_missing_doi(spec, data, attrs, grid, n_layers):
-    """Warn when a theme that masks with ``doi`` informs cells whose ``doi`` is NaN.
+def _check_doi(spec, data, n_layers):
+    """Apply ``spec.missing_doi`` to the data points; return the data to use.
 
-    Only warns; the grid is never changed. A NaN ``doi`` makes a comparison
-    such as ``depth > doi`` false, so the mask cannot remove anything there and
-    the data point informs the boundary at every depth. The check runs after
-    ``post_reduce_fn``, so specs that fill a missing ``doi`` on purpose (PACEP,
-    MEP) never warn.
+    Runs per data point, before the window pass, and only for a spec that
+    reads ``doi``. Warns about points with ``doi <= 0`` (kept: the doi mask
+    removes them wherever the boundary lies below terrain, but they are still
+    the nearest point in their window). Points without ``doi`` (NaN in any
+    layer, or the attribute absent) are omitted with a warning, or raise,
+    depending on ``spec.missing_doi`` and ``spec.max_missing_doi_fraction``.
+    ``"fill"`` leaves them to the spec's ``post_reduce_fn``.
     """
-    if "doi" not in spec.attributes or "doi" not in attrs:
-        return
+    if "doi" not in spec.attributes:
+        return data
     import warnings
 
     from .combine import GeoSigmaWarning
 
-    doi = np.broadcast_to(np.asarray(attrs["doi"], dtype=float), grid.shape)
-    bad = np.isnan(doi) & (grid < NODATA_VARIANCE)
-    if bad.any():
-        raw = _broadcast_attr(data.attributes["doi"], n_layers)
-        n_points = int(np.isnan(raw).any(axis=1).sum())
-        warnings.warn(
-            f"theme {spec.name!r}: {int(bad.sum())} informed cell(s) have no doi "
-            f"(NaN) ({_layer_list(bad.sum(axis=(0, 1)))}); {n_points} data "
-            "point(s) have a NaN doi. The doi mask cannot apply there, so those "
-            "points inform the boundary at any depth. Supply doi for every point "
-            "(for borehole logs, the log's maximum depth); see "
-            "docs/theme_format.md.",
-            GeoSigmaWarning,
-            stacklevel=3,
+    n_points = np.asarray(data.xs).size
+    absent = "doi" not in data.attributes
+    if absent:
+        if spec.missing_doi == "fill":
+            return data  # nothing to fill per cell from; left as before
+        missing = np.ones(n_points, dtype=bool)
+    else:
+        doi = _broadcast_attr(data.attributes["doi"], n_layers)
+        missing = np.isnan(doi).any(axis=1)
+        nonpos = (np.isfinite(doi) & (doi <= 0)).any(axis=1)
+        if nonpos.any():
+            warnings.warn(
+                f"theme {spec.name!r}: {int(nonpos.sum())} data point(s) have "
+                "doi <= 0. They are kept: the doi mask removes them from every "
+                "layer whose boundary lies below terrain, so they inform no "
+                "boundary there, but they are still the nearest point in their "
+                "window. A doi of 0 may be a placeholder for a missing value in "
+                "the source; check the source.",
+                GeoSigmaWarning,
+                stacklevel=3,
+            )
+
+    n_missing = int(missing.sum())
+    if spec.missing_doi == "fill" or n_missing == 0:
+        return data
+    share = n_missing / n_points
+    if absent:
+        count = (
+            f"the data have no 'doi' attribute, so all {n_points} data points lack one"
         )
+    else:
+        count = (
+            f"{n_missing} of {n_points} data point(s) ({share:.1%}) have no doi (NaN)"
+        )
+    if spec.missing_doi == "raise":
+        raise ValueError(
+            f"theme {spec.name!r}: {count}, and the spec has "
+            "missing_doi='raise'. Supply doi for every point, or set "
+            "missing_doi='omit' to leave those points out. See "
+            "docs/theme_format.md."
+        )
+    if share > spec.max_missing_doi_fraction:
+        raise ValueError(
+            f"theme {spec.name!r}: {count}. That is more than "
+            f"max_missing_doi_fraction = {spec.max_missing_doi_fraction:g}, so "
+            "nothing was computed: omitting them would remove "
+            f"{share:.1%} of the theme's data. The doi column may be missing "
+            "from the input or have another name. A method without a doi "
+            "should have a fixed depth limit in its mask (like PACES, "
+            "depth > 18) instead of doi. If losing these points is intended, "
+            "raise max_missing_doi_fraction on the spec, e.g. "
+            "dataclasses.replace(spec, max_missing_doi_fraction=1.0)."
+        )
+    warnings.warn(
+        f"theme {spec.name!r}: {count}; they are omitted from this theme. The "
+        "spec masks with doi and cannot tell which boundaries those points "
+        "see, and GeoSigma does not make up a doi. Supply doi for every point, "
+        "or set missing_doi='raise' to stop instead. See docs/theme_format.md.",
+        GeoSigmaWarning,
+        stacklevel=3,
+    )
+    keep = ~missing
+    attributes = dict(data.attributes)
+    for name in spec.attributes:
+        if name in attributes:
+            attributes[name] = np.asarray(attributes[name])[keep]
+    if absent:
+        attributes["doi"] = np.full(0, np.nan)
+    return ThemeData(
+        xs=np.asarray(data.xs)[keep],
+        ys=np.asarray(data.ys)[keep],
+        attributes=attributes,
+        complexity=data.complexity,
+    )

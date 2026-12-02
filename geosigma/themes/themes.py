@@ -137,7 +137,8 @@ def pacep_spec(
     ``ILM_sep2023``. The default here is ``kernel_with_point_tail`` (see the
     module docstring). ``var0 = (0.5*max(5, 0.5*depth))^2`` and missing DOI is filled
     **per-cell after reduction** with a constant 15 (see ``post_reduce_fn``),
-    then cells whose boundary lies below the DOI are masked.
+    then cells whose boundary lies below the DOI are masked. The spec
+    therefore has ``missing_doi="fill"``: points without DOI are kept.
     """
     return ThemeSpec(
         name="PACEP",
@@ -150,6 +151,7 @@ def pacep_spec(
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_pacep_post_reduce,
+        missing_doi="fill",
     )
 
 
@@ -174,7 +176,8 @@ def mep_spec(
       nearest — exactly as the MATLAB ``local_MEP_type = Type(filt)(1)``.
     * **DOI fill.** Missing DOI is filled per-cell after reduction with
       ``doi_fill`` — the mean of the source's non-NaN ``doilower`` values, which
-      the adapter computes from the (filtered) point set and passes in.
+      the adapter computes from the (filtered) point set and passes in. The
+      spec therefore has ``missing_doi="fill"``: points without DOI are kept.
 
     Like PACES/PACEP, the MATLAB default ``cert_fun_choice`` is ``FRAFA_apr2023``
     but the Jylland reference run used the legacy ``ILM_sep2023``. The default
@@ -191,6 +194,7 @@ def mep_spec(
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_make_mep_post_reduce(doi_fill),
+        missing_doi="fill",
     )
 
 
