@@ -47,6 +47,12 @@ from geosigma.themes import themes as theme_specs
 from tests.golden import assert_matches_golden
 
 
+def _nearest(spec):
+    """``spec`` with the MATLAB point selection (the window_fn seam, the tie
+    reducers and the per-cell post_reduce_fn act only there)."""
+    return dataclasses.replace(spec, selection="nearest")
+
+
 @pytest.fixture
 def restore_cert_registry():
     """Snapshot and restore the certainty-function registry around a test, so
@@ -456,7 +462,7 @@ def test_tie_reduction_is_exercised():
 def test_build_theme_identical_under_both_windowings(spec_factory):
     """Full theme pipeline gives the same grid with vectorised vs naive windowing."""
     grid_x, grid_y, xs, ys, attributes, _, complexity, n_layers = _synthetic_case()
-    spec = spec_factory()
+    spec = _nearest(spec_factory())
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
 
     fast = build_theme(data, spec, grid_x, grid_y, n_layers)
@@ -599,7 +605,7 @@ def test_mep_var0_depends_on_acquisition_type():
 def test_mep_build_theme_identical_under_both_windowings():
     grid_x, grid_y, xs, ys, attributes, n_layers = _first_reducer_case()
     complexity = np.full((grid_y.size, grid_x.size), 2.0)
-    spec = theme_specs.mep_spec(n_prereq=1, doi_fill=50.0)
+    spec = _nearest(theme_specs.mep_spec(n_prereq=1, doi_fill=50.0))
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     fast = build_theme(data, spec, grid_x, grid_y, n_layers)
     ref = build_theme(
@@ -619,7 +625,7 @@ def test_pacep_doi_fill_after_reduction():
         "doi": np.array([np.nan]),  # missing -> filled with 15 after reduction
     }
     complexity = np.full((3, 3), 2.0)
-    spec = theme_specs.pacep_spec(n_prereq=1)
+    spec = _nearest(theme_specs.pacep_spec(n_prereq=1))
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     grid = build_theme(data, spec, grid_x, grid_y, 1)
     # doi filled to 15 > depth 10 -> the central cell is NOT masked (informative).
@@ -721,7 +727,7 @@ def test_build_theme_golden():
     grid_x, grid_y, xs, ys, attributes, _, complexity, n_layers = _synthetic_case()
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     grids = {
-        spec.name: build_theme(data, spec, grid_x, grid_y, n_layers)
+        spec.name: build_theme(data, _nearest(spec), grid_x, grid_y, n_layers)
         for spec in [
             theme_specs.paces_spec(n_prereq=2),
             theme_specs.gammalog_spec(n_prereq=2),

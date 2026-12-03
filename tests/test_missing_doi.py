@@ -51,6 +51,9 @@ def _build(data, spec=None, **kw):
 def _no_geosigma_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error", GeoSigmaWarning)
+        warnings.filterwarnings(
+            "ignore", message=r".*reducers .* are not used", category=GeoSigmaWarning
+        )
         yield
 
 
@@ -80,6 +83,7 @@ def test_omit_equals_removing_the_points_beforehand():
 
 
 def test_omit_warning_comes_before_the_window_pass():
+    spec = dataclasses.replace(theme_specs.skytem_spec(n_prereq=2), selection="nearest")
     seen = {}
 
     def window_fn(*args):
@@ -88,7 +92,7 @@ def test_omit_warning_comes_before_the_window_pass():
 
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        _build(_data(ONE_MISSING), window_fn=window_fn)
+        _build(_data(ONE_MISSING), spec, window_fn=window_fn)
     assert seen["warned"]
 
 

@@ -277,8 +277,28 @@ class ThemeSpec:
     #: words, for the :class:`~geosigma.themes.combine.ChoiceWarning` sent
     #: when the data have points without ``doi`` (e.g. ``"15 m"``).
     missing_doi_fill: str = ""
+    #: How each cell picks the data point that informs it, per layer:
+    #:
+    #: * ``"min_variance"`` (default) -- among the points in the cell's window
+    #:   that reach the layer, the one that gives the lowest variance at the
+    #:   cell (Madsen et al. 2026, Appendix A, Eq. 13). A point reaches a layer
+    #:   when ``mask_fn`` does not fire on the point's own attributes, its
+    #:   ``depth`` is finite and the layer is active. ``var0`` and the kernel
+    #:   come from the point's own attributes, the range from the cell.
+    #:   ``post_reduce_fn`` runs on the points' attributes first (so PACEP/MEP
+    #:   fill a missing ``doi`` per point). ``reducers`` are not used.
+    #: * ``"nearest"`` -- the nearest point in the window, once for all layers,
+    #:   with ``reducers`` over equally near points; ``post_reduce_fn`` and the
+    #:   mask then act on the reduced cell attributes. This is the MATLAB
+    #:   method; the validation harness sets it.
+    selection: str = "min_variance"
 
     def __post_init__(self):
+        if self.selection not in SELECTION_MODES:
+            raise ValueError(
+                f"ThemeSpec {self.name!r}: selection must be one of "
+                f"{SELECTION_MODES}, got {self.selection!r}"
+            )
         if self.missing_doi not in MISSING_DOI_POLICIES:
             raise ValueError(
                 f"ThemeSpec {self.name!r}: missing_doi must be one of "
@@ -299,6 +319,9 @@ class ThemeSpec:
 
 #: Allowed values of :attr:`ThemeSpec.missing_doi`.
 MISSING_DOI_POLICIES = ("omit", "raise", "fill")
+
+#: Allowed values of :attr:`ThemeSpec.selection`.
+SELECTION_MODES = ("min_variance", "nearest")
 
 _REDUCERS = ("mean", "min", "max", "first")
 
@@ -576,10 +599,11 @@ def build_theme(
     n_layers : int
         Number of modelled layers; the size of the result's last axis.
     window_fn : callable, optional
-        The windowed nearest-source pass, defaulting to the vectorised
-        :func:`windowed_nearest`. Exposed as a seam so tests can substitute a
-        direct triple-loop reference and assert the full pipeline is identical
-        under either windowing implementation.
+        The windowed nearest-source pass for ``selection="nearest"``,
+        defaulting to the vectorised :func:`windowed_nearest`. Exposed as a
+        seam so tests can substitute a direct triple-loop reference and assert
+        the full pipeline is identical under either windowing implementation.
+        Not used with ``selection="min_variance"``.
 
     Returns
     -------
@@ -601,12 +625,16 @@ def build_theme(
     -----
     GeoSigmaWarning
         When data points without ``doi`` are omitted, and when points have
-        ``doi <= 0`` (kept as they are).
+        ``doi <= 0`` (kept as they are). With ``selection="min_variance"``,
+        when the spec sets ``reducers`` (they are not used).
     """
     grid_x = require_ascending("grid_x", grid_x)
     grid_y = require_ascending("grid_y", grid_y)
 
     data = _check_doi(spec, data, n_layers)
+
+    if spec.selection == "min_variance":
+        return _build_min_variance(data, spec, grid_x, grid_y, n_layers)
 
     local_dist, attrs = window_fn(
         data.xs,
@@ -622,14 +650,9 @@ def build_theme(
     if spec.post_reduce_fn is not None:
         attrs = spec.post_reduce_fn(attrs)
 
-    complexity = data.complexity
-    if complexity is None:
-        # No complexity map supplied -> uniform class 1, the least complex class
-        # (flat range, no complexity dependence). The complexity map is a
-        # Danish-specific input.
-        complexity = np.ones((grid_y.size, grid_x.size))
-
-    rangemap = _range_map(complexity, spec.range_model, n_layers)
+    rangemap = _range_map(
+        _complexity_or_uniform(data, grid_x, grid_y), spec.range_model, n_layers
+    )
 
     with np.errstate(invalid="ignore", divide="ignore"):
         var0map = spec.var0_fn(attrs)
@@ -676,20 +699,7 @@ def _warn_nonpositive_inputs(spec, data, var0map, local_dist, mask, active, n_la
 
     from .combine import GeoSigmaWarning
 
-    if "thick" in spec.attributes:
-        thick = _broadcast_attr(data.attributes["thick"], n_layers)
-        bad = np.isfinite(thick) & (thick <= 0) & active[None, :]
-        if bad.any():
-            warnings.warn(
-                f"theme {spec.name!r}: {int(bad.any(axis=1).sum())} data point(s) "
-                f"have thick <= 0 in an active layer ({_layer_list(bad.sum(axis=0))}). "
-                "For the TEM family, thick__L* is the thickness of the "
-                "inversion-model layer holding the interpreted boundary, always "
-                "> 0; it is not the thickness of the hydrostratigraphic layer. "
-                "See docs/theme_format.md.",
-                GeoSigmaWarning,
-                stacklevel=3,
-            )
+    _warn_nonpositive_thick(spec, data, active, n_layers)
 
     var0 = np.broadcast_to(np.asarray(var0map, dtype=float), mask.shape)
     informed = np.isfinite(local_dist)[:, :, None] & ~np.asarray(mask, bool) & active
@@ -702,6 +712,29 @@ def _warn_nonpositive_inputs(spec, data, var0map, local_dist, mask, active, n_la
             "and its inputs (for example thick__L*, see docs/theme_format.md).",
             GeoSigmaWarning,
             stacklevel=3,
+        )
+
+
+def _warn_nonpositive_thick(spec, data, active, n_layers):
+    """Warn when a theme is fed ``thick <= 0`` in an active layer."""
+    if "thick" not in spec.attributes:
+        return
+    import warnings
+
+    from .combine import GeoSigmaWarning
+
+    thick = _broadcast_attr(data.attributes["thick"], n_layers)
+    bad = np.isfinite(thick) & (thick <= 0) & active[None, :]
+    if bad.any():
+        warnings.warn(
+            f"theme {spec.name!r}: {int(bad.any(axis=1).sum())} data point(s) "
+            f"have thick <= 0 in an active layer ({_layer_list(bad.sum(axis=0))}). "
+            "For the TEM family, thick__L* is the thickness of the "
+            "inversion-model layer holding the interpreted boundary, always "
+            "> 0; it is not the thickness of the hydrostratigraphic layer. "
+            "See docs/theme_format.md.",
+            GeoSigmaWarning,
+            stacklevel=4,
         )
 
 
@@ -843,3 +876,190 @@ def _warn_ignored_doi(spec, data):
         ChoiceWarning,
         stacklevel=4,
     )
+
+
+def _complexity_or_uniform(data, grid_x, grid_y):
+    """The theme's complexity grid, or uniform class 1 when none is supplied.
+
+    Class 1 is the least complex class (flat range, no complexity dependence).
+    The complexity map is a Danish-specific input.
+    """
+    if data.complexity is None:
+        return np.ones((grid_y.size, grid_x.size))
+    return data.complexity
+
+
+def _point_attributes(data, spec, n_layers):
+    """Each spec attribute per point and layer, ``(npoints, n_layers)``,
+    after the spec's ``post_reduce_fn`` (applied per point here)."""
+    attrs = {n: _broadcast_attr(data.attributes[n], n_layers) for n in spec.attributes}
+    if spec.post_reduce_fn is not None:
+        attrs = spec.post_reduce_fn(dict(attrs))
+    return attrs
+
+
+def reaches_layer(spec, point_attrs, n_layers):
+    """Which points reach which layers, ``(npoints, n_layers)`` bool.
+
+    A point reaches a layer when the spec's mask does not fire on the point's
+    own attributes, its ``depth`` is finite (a NaN depth means the point does
+    not reach the layer) and the layer is active.
+    """
+    with np.errstate(invalid="ignore"):
+        masked = np.asarray(spec.mask_fn({k: v.copy() for k, v in point_attrs.items()}))
+    npts = next(iter(point_attrs.values())).shape[0] if point_attrs else 0
+    reach = ~np.broadcast_to(masked.astype(bool), (npts, n_layers))
+    if "depth" in point_attrs:
+        reach = reach & np.isfinite(point_attrs["depth"])
+    if spec.active_layers is not None:
+        active = np.zeros(n_layers, dtype=bool)
+        active[np.asarray(spec.active_layers, dtype=int)] = True
+        reach = reach & active[None, :]
+    return reach
+
+
+def windowed_min_variance(
+    xs, ys, grid_x, grid_y, search_radius, rangemap, var0, kernel, reach, cert_fun
+):
+    """Per layer, the highest certainty over the reaching points in each window.
+
+    The window is the same open, edge-clamped ``±search_radius``-cell
+    coordinate window as :func:`windowed_nearest`. For every point and every
+    layer it reaches, the certainty ``cert_fun(d, range, kernel, 1/var0)`` is
+    evaluated on the block of cells whose window contains the point
+    (``range`` from the cell, ``var0`` and ``kernel`` from the point), and
+    each cell keeps the maximum.
+
+    Parameters
+    ----------
+    var0, kernel, reach : ndarray, shape (npoints, n_layers)
+        Per-point ``var0`` and plateau half-width, and which layers each point
+        reaches. A ``NaN`` ``var0`` or kernel leaves that point-layer out.
+
+    Returns
+    -------
+    best : ndarray, shape (ny, nx, n_layers)
+        The highest certainty per cell; ``0`` where no candidate gives a
+        positive certainty.
+    seen : ndarray of bool, shape (ny, nx, n_layers)
+        Cells with at least one candidate whose certainty is not ``NaN`` (a
+        ``NaN`` range, i.e. unknown complexity, gives ``NaN``).
+    """
+    grid_x = require_ascending("grid_x", grid_x)
+    grid_y = require_ascending("grid_y", grid_y)
+    ny, nx, n_layers = grid_y.size, grid_x.size, rangemap.shape[2]
+    R = int(search_radius)
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sill = 1.0 / np.asarray(var0, dtype=float)
+    kernel = np.asarray(kernel, dtype=float)
+    use = np.asarray(reach, bool) & ~np.isnan(sill) & ~np.isnan(kernel)
+
+    idx_y = np.arange(ny)
+    idx_x = np.arange(nx)
+    ylo = grid_y[np.maximum(0, idx_y - R)]
+    yhi = grid_y[np.minimum(ny - 1, idx_y + R)]
+    xlo = grid_x[np.maximum(0, idx_x - R)]
+    xhi = grid_x[np.minimum(nx - 1, idx_x + R)]
+
+    best = np.zeros((ny, nx, n_layers))
+    seen = np.zeros((ny, nx, n_layers), dtype=bool)
+    for p in range(xs.size):
+        layers = np.nonzero(use[p])[0]
+        if layers.size == 0:
+            continue
+        px, py = xs[p], ys[p]
+        rows = np.nonzero((ylo < py) & (py < yhi))[0]
+        if rows.size == 0:
+            continue
+        cols = np.nonzero((xlo < px) & (px < xhi))[0]
+        if cols.size == 0:
+            continue
+        d = np.sqrt(
+            (grid_x[cols][None, :] - px) ** 2 + (grid_y[rows][:, None] - py) ** 2
+        )
+        block = np.ix_(rows, cols, layers)
+        with np.errstate(invalid="ignore", over="ignore"):
+            cert = cert_fun(
+                d[:, :, None],
+                rangemap[block],
+                kernel[p, layers][None, None, :],
+                sill[p, layers][None, None, :],
+            )
+        best[block] = np.fmax(best[block], cert)
+        seen[block] |= ~np.isnan(cert)
+    return best, seen
+
+
+def _build_min_variance(data, spec, grid_x, grid_y, n_layers):
+    """:func:`build_theme` for ``selection="min_variance"``."""
+    import warnings
+
+    from .certainty_functions import certainty_function
+    from .combine import GeoSigmaWarning
+
+    if spec.reducers:
+        warnings.warn(
+            f"theme {spec.name!r}: selection='min_variance' uses each point's "
+            "own attributes, so the spec's reducers "
+            f"({dict(spec.reducers)}) are not used; they apply only to "
+            "selection='nearest'.",
+            GeoSigmaWarning,
+            stacklevel=3,
+        )
+    rangemap = _range_map(
+        _complexity_or_uniform(data, grid_x, grid_y), spec.range_model, n_layers
+    )
+    pattrs = _point_attributes(data, spec, n_layers)
+    npts = np.asarray(data.xs).size
+    shape = (npts, n_layers)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        var0 = np.broadcast_to(
+            np.asarray(spec.var0_fn({k: v.copy() for k, v in pattrs.items()}), float),
+            shape,
+        )
+        kernel = np.broadcast_to(
+            np.asarray(spec.kernel_fn({k: v.copy() for k, v in pattrs.items()}), float),
+            shape,
+        )
+    reach = reaches_layer(spec, pattrs, n_layers)
+    cert_fun = certainty_function(
+        spec.cert_fun_name, allow_legacy=spec.allow_legacy_cert_fun
+    )
+    best, seen = windowed_min_variance(
+        data.xs,
+        data.ys,
+        grid_x,
+        grid_y,
+        spec.search_radius,
+        rangemap,
+        var0,
+        kernel,
+        reach,
+        cert_fun,
+    )
+    # As with "nearest": a candidate beyond a kernel that is exactly zero
+    # there gives zero certainty (+inf variance, zero precision in the
+    # combine); no candidate, or an unknown complexity, gives the sentinel.
+    with np.errstate(divide="ignore"):
+        grid = np.where(best > 0, 1.0 / best, np.where(seen, np.inf, NODATA_VARIANCE))
+    active = np.ones(n_layers, dtype=bool)
+    if spec.active_layers is not None:
+        active[:] = False
+        active[np.asarray(spec.active_layers, dtype=int)] = True
+        grid[:, :, ~active] = NODATA_VARIANCE
+
+    _warn_nonpositive_thick(spec, data, active, n_layers)
+    bad = reach & np.isfinite(var0) & (var0 <= 0)
+    if bad.any():
+        warnings.warn(
+            f"theme {spec.name!r}: var0 <= 0 for {int(bad.sum())} data "
+            f"point-layer(s) that reach their layer ({_layer_list(bad.sum(axis=0))}); "
+            "cells where such a point gives the highest certainty get zero or "
+            "negative variance, i.e. infinite certainty. Check the var0 formula "
+            "and its inputs (for example thick__L*, see docs/theme_format.md).",
+            GeoSigmaWarning,
+            stacklevel=3,
+        )
+    return grid

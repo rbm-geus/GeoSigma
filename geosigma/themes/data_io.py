@@ -46,6 +46,8 @@ Manifest schema (mapping ``ThemeData`` + spec resolution)::
     complexity: external        # 'external' | 'none' | {path, order} (see below)
     spec_params:                # data-derived scalars the spec factory needs
       active_layers: [12, 13, ...]
+    spec_options:               # optional: override fields of the built-in spec
+      selection: nearest        #   (allowed keys: SPEC_OPTIONS)
 
 The complexity contract (explicit — no silent default)
 ------------------------------------------------------
@@ -107,7 +109,8 @@ the manifest a caller points it at.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import dataclasses
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
 import numpy as np
@@ -165,6 +168,9 @@ class LoadedTheme:
         Human-readable theme label from the manifest.
     crs : Any
         The manifest's CRS string (or ``None``); carried through for provenance.
+    spec_options : dict
+        Fields of the built-in spec the manifest overrides (keys in
+        :data:`SPEC_OPTIONS`); pass to :func:`resolve_theme_spec`.
     """
 
     data: ThemeData
@@ -173,6 +179,7 @@ class LoadedTheme:
     spec_params: dict
     name: str
     crs: Any = None
+    spec_options: dict = field(default_factory=dict)
 
 
 def _load_manifest(manifest_path) -> dict:
@@ -526,13 +533,33 @@ def load_theme_data(
         spec_params=dict(man.get("spec_params", {}) or {}),
         name=str(man["name"]),
         crs=man.get("crs"),
+        spec_options=_spec_options(man.get("spec_options"), manifest_path),
     )
+
+
+#: Fields of a built-in spec that a manifest may override in ``spec_options``.
+SPEC_OPTIONS = ("selection",)
+
+
+def _spec_options(options, where) -> dict:
+    """Validate a manifest's ``spec_options`` mapping (keys in SPEC_OPTIONS)."""
+    if options is None:
+        return {}
+    if not isinstance(options, Mapping):
+        raise ValueError(f"{where}: spec_options must be a mapping, got {options!r}")
+    unknown = sorted(set(options) - set(SPEC_OPTIONS))
+    if unknown:
+        raise ValueError(
+            f"{where}: unknown spec_options {unknown}; allowed: {list(SPEC_OPTIONS)}"
+        )
+    return dict(options)
 
 
 def resolve_theme_spec(
     spec_name: str,
     n_prereq: int,
     spec_params: Optional[Mapping[str, Any]] = None,
+    spec_options: Optional[Mapping[str, Any]] = None,
 ) -> ThemeSpec:
     """Resolve a named built-in spec to a :class:`ThemeSpec`.
 
@@ -542,7 +569,9 @@ def resolve_theme_spec(
     Danish two-regime split — supplied by the caller (it is a model constant, not
     part of the portable data bundle). ``spec_params`` carries the data-derived
     scalars a factory needs beyond ``n_prereq`` (REFSEIS ``active_layers``, MEP
-    ``doi_fill``).
+    ``doi_fill``). ``spec_options`` (a manifest's ``spec_options``, keys in
+    :data:`SPEC_OPTIONS`) then overrides fields of the resulting spec, e.g.
+    ``{"selection": "nearest"}``.
 
     A fully self-contained model that does not use the Danish two-regime built-ins
     should author a declarative spec with :mod:`geosigma.themes.spec_io` instead,
@@ -557,8 +586,10 @@ def resolve_theme_spec(
     factory = THEME_SPEC_FACTORIES[spec_name]
     params = dict(spec_params or {})
     try:
-        return factory(n_prereq, **params)
+        spec = factory(n_prereq, **params)
     except TypeError as exc:
         raise ValueError(
             f"spec {spec_name!r} rejected spec_params {sorted(params)}: {exc}"
         ) from exc
+    options = _spec_options(spec_options, f"spec {spec_name!r}")
+    return dataclasses.replace(spec, **options) if options else spec

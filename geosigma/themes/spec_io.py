@@ -17,6 +17,7 @@ The mapping is one-to-one with :class:`ThemeSpec`::
     search_radius: 4
     cert_fun: kernel_with_point_tail   # a name from certainty_functions
     combine: nearest               # only 'nearest' (the engine); see below
+    selection: min_variance        # optional: min_variance (default) | nearest
     attributes:                    # name -> tie reducer (mean|min|max|first)
       depth: mean
       thick: min
@@ -314,6 +315,7 @@ def load_spec(d: Mapping[str, Any]) -> ThemeSpec:
             else None
         ),
         allow_legacy_cert_fun=allow_legacy,
+        selection=str(d.get("selection", "min_variance")),
     )
 
 
@@ -346,6 +348,7 @@ def dump_spec(spec: ThemeSpec) -> dict:
         "search_radius": int(spec.search_radius),
         "cert_fun": spec.cert_fun_name,
         "combine": "nearest",
+        "selection": spec.selection,
         "attributes": dict(spec.reducers),
         "range_model": [
             {

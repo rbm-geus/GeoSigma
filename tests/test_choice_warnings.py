@@ -106,6 +106,9 @@ def test_pacep_with_omit_equals_removing_the_points_beforehand():
     keep = np.array([0, 2, 4])
     with warnings.catch_warnings():
         warnings.simplefilter("error", GeoSigmaWarning)
+        warnings.filterwarnings(
+            "ignore", message=r".*reducers .* are not used", category=GeoSigmaWarning
+        )
         g_ref = _build(_data(SOME_MISSING, keep), spec)
     np.testing.assert_array_equal(g, g_ref)
 
@@ -123,6 +126,9 @@ def test_ignored_doi_is_reported_with_the_mask_used_instead():
     # The grid is the one without any doi column.
     with warnings.catch_warnings():
         warnings.simplefilter("error", GeoSigmaWarning)
+        warnings.filterwarnings(
+            "ignore", message=r".*reducers .* are not used", category=GeoSigmaWarning
+        )
         np.testing.assert_array_equal(g, _build(_data(), spec))
 
 
