@@ -18,8 +18,8 @@ engine never touches the raw data. It is fed only:
   interpreted boundary *depth* at that location, the layer *thickness*, the
   source's *depth-of-investigation*, etc.
 
-From those, plus the *distance* from each grid cell to the nearest informed
-location, it computes the **variance of interpreting that layer boundary's depth
+From those, plus the *distance* from each grid cell to the informed locations
+around it, it computes the **variance of interpreting that layer boundary's depth
 given this type of information**. The deeper the boundary and the farther a cell
 is from an informed location, the larger the variance — exactly how that grows
 is the theme's parameterisation. The built-in themes happen to be geophysical
@@ -28,27 +28,34 @@ incidental: a borehole or geological-interpretation theme is just another spec.
 
 The algorithm (the same for every theme, only the parameters differ)
 --------------------------------------------------------------------
-1. **Windowed nearest-source pass.** Slide a ``±search_radius``-cell window over
-   the grid; within it pick the single *nearest* informed location and record
-   its distance plus that location's attributes (interpreted depth, thickness,
-   depth-of-investigation), per layer. Where several locations sit at exactly the
-   minimum distance, attributes are reduced over them (mean / min / max,
-   theme-dependent).
-2. **Complexity -> range.** A geological-complexity class grid is mapped to an
-   effective correlation range, with a "prerequisite layer" override.
-3. **Certainty -> variance.** ``cert = cert_fun(dist, range, kernel, 1/var0)``
-   then ``variance = 1 / cert``; cells with no informing location get the
-   :data:`NODATA_VARIANCE` sentinel, as do cells failing the theme's depth/DOI
-   mask (e.g. the boundary lies below the source's depth-of-investigation).
+1. **Complexity -> range.** A geological-complexity class grid is mapped to an
+   effective correlation range per layer (:class:`RangeGroup`).
+2. **Windowed point selection.** Slide a ``±search_radius``-cell window over
+   the grid. How the informing point is chosen is ``ThemeSpec.selection``:
+
+   * ``"min_variance"`` (default; Madsen et al. 2026, Appendix A, Eq. 13) —
+     per layer, every point in the window that *reaches* the layer (the depth
+     criterion ``mask_fn`` does not fire on its own attributes, its depth is
+     finite, the layer is active) gives a certainty
+     ``cert_fun(dist, range, kernel, 1/var0)`` from its own ``var0`` and
+     ``kernel``; the cell keeps the highest. See :func:`windowed_min_variance`.
+   * ``"nearest"`` (the MATLAB method) — pick the single *nearest* point once
+     for all layers, reduce the attributes of equally near points
+     (mean / min / max / first), then apply ``mask_fn`` to the cell. See
+     :func:`windowed_nearest`.
+3. **Certainty -> variance.** ``variance = 1 / cert``; cells with no informing
+   location get the :data:`NODATA_VARIANCE` sentinel, as do cells the depth
+   criterion excludes (e.g. the boundary lies below the source's
+   depth-of-investigation).
 
 Two knobs, two source archetypes
 --------------------------------
 The whole per-source behaviour is captured by two callables on the spec, and
 between them they cover the common cases:
 
-* ``mask_fn`` — *can this source see the boundary at all?* When the boundary
-  depth exceeds what the source reached, the source carries no information and
-  the cell gets :data:`NODATA_VARIANCE`. For a **borehole / well** this is the
+* ``mask_fn`` — the **depth criterion**: *can this source see the boundary at
+  all?* When the boundary depth exceeds what the source reached, the source
+  carries no information there. For a **borehole / well** this is the
   borehole's total depth: a layer deeper than the borehole is maximally
   uncertain from that well (``doi < depth``). For geophysics it is the
   method's depth-of-investigation.
@@ -69,12 +76,13 @@ engine only ever sees plain arrays.
 Vectorisation
 -------------
 The original MATLAB nests two loops over grid cells (``ny * nx`` iterations).
-Because the nearest-point assignment depends only on the *data-point* positions
-— not on the layer — we instead loop over the (far fewer) **data points** and
-scatter each point's contribution onto the block of grid cells whose search
-window contains it. This removes the nested grid-cell loops entirely while
-reproducing the window logic exactly; ``tests/test_themes.py`` asserts the
-vectorised result is identical to a direct triple-loop port of the MATLAB code.
+Both selections instead loop over the (far fewer) **data points** and scatter
+each point's contribution onto the block of grid cells whose search window
+contains it. This removes the nested grid-cell loops entirely while reproducing
+the window logic exactly; ``tests/test_themes.py`` asserts the ``"nearest"``
+result is identical to a direct triple-loop port of the MATLAB code, and
+``tests/test_selection.py`` checks ``"min_variance"`` against a direct
+per-cell loop.
 
 Coordinate convention
 ----------------------
@@ -237,13 +245,13 @@ class ThemeSpec:
     mask_fn: Callable[[Mapping[str, np.ndarray]], np.ndarray]
     #: Optional subset of layer indices that receive data; others -> NODATA.
     active_layers: Optional[Sequence[int]] = None
-    #: Optional per-cell fix-up applied to the reduced attribute grids *after* the
-    #: windowed nearest-point pass and *before* var0/kernel/mask. Receives and
-    #: returns the ``attrs`` mapping (each ``(ny, nx, n_layers)``). Used by themes
-    #: that fill missing values per-cell after reduction — e.g. PACEP/MEP fill a
-    #: NaN depth-of-investigation with a constant / the mean DOI, which is *not*
-    #: equivalent to filling per data point before reduction (a mixed NaN/valid
-    #: tie set reduces to NaN, then gets filled).
+    #: Optional fix-up of the attributes before var0/kernel/mask: PACEP/MEP fill
+    #: a NaN depth-of-investigation with a constant / the mean DOI. Receives and
+    #: returns the ``attrs`` mapping and must work element by element. With
+    #: ``selection="min_variance"`` it gets each point's attributes
+    #: ``(npoints, n_layers)``; with ``"nearest"`` the reduced cell attributes
+    #: ``(ny, nx, n_layers)``, after the window pass, as in MATLAB (which is not
+    #: equivalent: a mixed NaN/valid tie set reduces to NaN, then gets filled).
     post_reduce_fn: Optional[
         Callable[[Mapping[str, np.ndarray]], Mapping[str, np.ndarray]]
     ] = None
@@ -261,8 +269,9 @@ class ThemeSpec:
     #:   sees, and GeoSigma never makes one up.
     #: * ``"raise"`` -- stop with a ``ValueError`` before anything is computed.
     #: * ``"fill"`` -- keep them; the spec's ``post_reduce_fn`` fills the
-    #:   missing ``doi`` per cell after the window pass. Requires a
-    #:   ``post_reduce_fn``. Only the Danish PACEP and MEP specs use it.
+    #:   missing ``doi`` (per point, or per cell with ``selection="nearest"``).
+    #:   Requires a ``post_reduce_fn``. Only the Danish PACEP and MEP specs use
+    #:   it.
     #:
     #: When ``doi`` is given per layer, a point counts as missing if any layer
     #: lacks it.
@@ -286,7 +295,8 @@ class ThemeSpec:
     #:   ``depth`` is finite and the layer is active. ``var0`` and the kernel
     #:   come from the point's own attributes, the range from the cell.
     #:   ``post_reduce_fn`` runs on the points' attributes first (so PACEP/MEP
-    #:   fill a missing ``doi`` per point). ``reducers`` are not used.
+    #:   fill a missing ``doi`` per point). ``reducers`` are not used and may
+    #:   be empty.
     #: * ``"nearest"`` -- the nearest point in the window, once for all layers,
     #:   with ``reducers`` over equally near points; ``post_reduce_fn`` and the
     #:   mask then act on the reduced cell attributes. This is the MATLAB
@@ -299,6 +309,14 @@ class ThemeSpec:
                 f"ThemeSpec {self.name!r}: selection must be one of "
                 f"{SELECTION_MODES}, got {self.selection!r}"
             )
+        if self.selection == "nearest":
+            lacking = [a for a in self.attributes if a not in (self.reducers or {})]
+            if lacking:
+                raise ValueError(
+                    f"ThemeSpec {self.name!r}: selection='nearest' reduces "
+                    f"equally near points and needs a reducer for {lacking} "
+                    f"(one of {_REDUCERS})"
+                )
         if self.missing_doi not in MISSING_DOI_POLICIES:
             raise ValueError(
                 f"ThemeSpec {self.name!r}: missing_doi must be one of "
@@ -307,7 +325,7 @@ class ThemeSpec:
         if self.missing_doi == "fill" and self.post_reduce_fn is None:
             raise ValueError(
                 f"ThemeSpec {self.name!r}: missing_doi='fill' needs a "
-                "post_reduce_fn that fills the missing doi after the window pass"
+                "post_reduce_fn that fills the missing doi"
             )
         frac = float(self.max_missing_doi_fraction)
         if not 0.0 <= frac <= 1.0:
@@ -743,8 +761,9 @@ def _check_doi(spec, data, n_layers):
 
     Runs per data point, before the window pass, and only for a spec that
     reads ``doi``. Warns about points with ``doi <= 0`` (kept: the doi mask
-    removes them wherever the boundary lies below terrain, but they are still
-    the nearest point in their window). Points without ``doi`` (NaN in any
+    removes them wherever the boundary lies below terrain, but with
+    ``selection="nearest"`` they can still be the nearest point in their
+    window). Points without ``doi`` (NaN in any
     layer, or the attribute absent) are omitted with a warning, or raise,
     depending on ``spec.missing_doi`` and ``spec.max_missing_doi_fraction``.
     ``"fill"`` leaves them to the spec's ``post_reduce_fn``.
@@ -772,9 +791,10 @@ def _check_doi(spec, data, n_layers):
                 f"theme {spec.name!r}: {int(nonpos.sum())} data point(s) have "
                 "doi <= 0. They are kept: the doi mask removes them from every "
                 "layer whose boundary lies below terrain, so they inform no "
-                "boundary there, but they are still the nearest point in their "
-                "window. A doi of 0 may be a placeholder for a missing value in "
-                "the source; check the source.",
+                "boundary there (with selection='nearest' they can still be the "
+                "nearest point in their window). A doi of 0 may be a "
+                "placeholder for a missing value in the source; check the "
+                "source.",
                 GeoSigmaWarning,
                 stacklevel=3,
             )
@@ -999,15 +1019,6 @@ def _build_min_variance(data, spec, grid_x, grid_y, n_layers):
     from .certainty_functions import certainty_function
     from .combine import GeoSigmaWarning
 
-    if spec.reducers:
-        warnings.warn(
-            f"theme {spec.name!r}: selection='min_variance' uses each point's "
-            "own attributes, so the spec's reducers "
-            f"({dict(spec.reducers)}) are not used; they apply only to "
-            "selection='nearest'.",
-            GeoSigmaWarning,
-            stacklevel=3,
-        )
     rangemap = _range_map(
         _complexity_or_uniform(data, grid_x, grid_y), spec.range_model, n_layers
     )

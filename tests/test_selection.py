@@ -33,11 +33,6 @@ from geosigma.themes import themes as theme_specs
 from geosigma.themes.certainty_functions import certainty_function
 from geosigma.themes.data_io import resolve_theme_spec
 
-# Reducers are not used by min_variance; that notice is tested on its own.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*reducers .* are not used:geosigma.themes.combine.GeoSigmaWarning"
-)
-
 GX = np.arange(9) * 100.0
 GY = np.arange(8) * 100.0
 N_LAYERS = 3
@@ -240,17 +235,21 @@ def test_unknown_selection_raises():
         ThemeSpec(**{**kw, "selection": "nearest_reaching"})
 
 
-@pytest.mark.filterwarnings("default")
-def test_reducers_notice_only_in_min_variance():
+def test_nearest_needs_a_reducer_per_attribute():
     spec = theme_specs.fewtem_spec(n_prereq=2)
-    data = _two_points([20, 40, 60], 200.0, [20, 40, 60], 200.0)
-    with pytest.warns(GeoSigmaWarning, match="reducers .* are not used"):
+    with pytest.raises(ValueError, match="needs a reducer"):
+        dataclasses.replace(spec, selection="nearest", reducers={"depth": "mean"})
+
+
+@pytest.mark.parametrize("factory", sorted(theme_specs.THEME_SPEC_FACTORIES))
+def test_builtin_specs_send_no_reducer_notice(factory):
+    params = {"refseis": {"active_layers": [0, 1, 2]}, "mep": {"doi_fill": 40.0}}
+    spec = theme_specs.THEME_SPEC_FACTORIES[factory](2, **params.get(factory, {}))
+    data = _case()
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
         build_theme(data, spec, GX, GY, N_LAYERS)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", GeoSigmaWarning)
-        build_theme(
-            data, dataclasses.replace(spec, selection="nearest"), GX, GY, N_LAYERS
-        )
+    assert not any("reducers" in str(w.message) for w in rec)
 
 
 _YAML = {

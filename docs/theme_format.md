@@ -58,8 +58,8 @@ values are coerced to floating point, and an empty cell becomes `NaN`.
 Each **row is one contributing observation** (a borehole, a geophysical sounding,
 an interpreted point, and so on). The point's identity is its row; row order is
 preserved as the point index. Row order is normally immaterial, but note that a
-spec may use a reducer that depends on it (for example, a "first point in window"
-rule that selects by lowest index). Where a theme's spec is order-sensitive, the
+spec with `selection="nearest"` may use a reducer that depends on it (for
+example, a "first point in window" rule that selects by lowest index). Where a theme's spec is order-sensitive, the
 deposited row order is part of the data and should be stable and meaningful.
 
 A CSV carries three kinds of column.
@@ -127,6 +127,19 @@ and, where a spec needs it per layer, is broadcast across layers by the engine.
 `NaN` is preserved. A per-point column named by the manifest but absent from the
 CSV raises.
 
+**The depth of investigation (`doi`) is optional.** The format does not require
+it; the theme's spec decides how the reach of the method is determined: from a
+`doi` per point (`doi < depth`), from a fixed depth written into the spec's
+depth criterion (PACES: `depth > 18`), or by a fill rule in the spec (PACEP,
+MEP). A spec that reads `doi` handles points without one according to its
+`missing_doi` setting — leave them out with a warning (the default), stop, or
+fill — and stops altogether when more than `max_missing_doi_fraction` of the
+points lack it (default half), since a missing or misnamed column is the likely
+cause. GeoSigma never makes up a `doi`; see
+[`bring_your_own_data.md`, choice 9](bring_your_own_data.md#choice-9--data-points-without-a-depth-of-investigation).
+Store a `doi` you estimated yourself (e.g. with `resolve_doi`) only with a note
+in `_notes` (§6): a filled `doi` is an interpretation, not a measurement.
+
 ### 2.4 What `thick__L*` means
 
 `thick__L*` is **not** the thickness of a hydrostratigraphic layer. For the TEM
@@ -154,8 +167,8 @@ How the Danish themes use the field:
 
 | Theme | Use of `thick` | Meaning of the values |
 |---|---|---|
-| SkyTEM | `var0 = (0.5·1.2·thick)²`, `min` over the nearest points | Inversion-layer thickness (half-space: see above) |
-| manyTEM, tTEM | `var0 = (0.5·1.2·thick)²`, `mean` over the nearest points | Inversion-layer thickness (half-space: see above) |
+| SkyTEM | `var0 = (0.5·1.2·thick)²` (with `selection="nearest"`: `min` over equally near points) | Inversion-layer thickness (half-space: see above) |
+| manyTEM, tTEM | `var0 = (0.5·1.2·thick)²` (with `selection="nearest"`: `mean` over equally near points) | Inversion-layer thickness (half-space: see above) |
 | fewTEM, PACES, PACEP, MEP | Not used (their `var0` depends on depth) | — |
 | GAMMALOG, RESLOG | Not used; the mask uses `doi` (the log's reach) | The national inputs code the log's reach in it, see below |
 | REFSEIS | Code, not a thickness | 20 = boundary not resolved, 10000 = resolved; active layers are those with values > 1000, and cells < 100 are masked |
@@ -191,6 +204,7 @@ manifest safely extensible for provenance.
 | `attributes` | mapping | yes | Declares the attribute blocks/columns to reassemble (§3.1). Must be a non-empty mapping. |
 | `complexity` | string \| mapping | yes (as a declaration) | The complexity contract (§4). Must be declared explicitly; a missing or null value raises. |
 | `spec_params` | mapping | no | Data-derived scalar parameters the spec needs that cannot be reconstructed from the deposited points (§3.2). Defaults to empty. |
+| `spec_options` | mapping | no | Fields of the built-in spec to override: `selection`, `missing_doi`, `max_missing_doi_fraction` (§3.3). Defaults to empty. |
 | `crs` | string | no | Coordinate reference system of the point coordinates, e.g. `EPSG:25832`. Carried through as provenance; not used in computation. |
 
 If the top-level YAML is not a mapping, the load raises. If any required key is
@@ -245,6 +259,35 @@ time and stored as `spec_params: { doi_fill: 17.4 }`.
 `spec_params` is optional and defaults to empty; most themes need none. Values
 the resolving spec does not accept raise at resolution time, reporting the
 rejected parameters.
+
+### 3.3 `spec_options`: overriding a built-in spec
+
+A manifest names a built-in spec (`spec: skytem`). `spec_options` changes a few
+of that spec's settings without writing a spec of your own:
+
+```yaml
+spec_options:
+  selection: nearest            # min_variance (default) | nearest
+  missing_doi: raise            # omit (default) | raise | fill
+  max_missing_doi_fraction: 0.2 # largest share of points "omit" may remove
+```
+
+- `selection` — which data point informs a cell: the lowest-variance point that
+  reaches the layer (`min_variance`, the default), or the nearest point, as in
+  the MATLAB code (`nearest`). See
+  [`bring_your_own_data.md`, choice 2](bring_your_own_data.md#choice-2--which-data-point-informs-a-cell-selection).
+- `missing_doi`, `max_missing_doi_fraction` — what happens to points without
+  `doi` (§2.3). `fill` is accepted only by a spec that can fill (the built-in
+  PACEP and MEP); elsewhere it raises.
+
+Any other key raises, naming the allowed ones. `load_theme_data` returns the
+mapping as `LoadedTheme.spec_options`; pass it on to `resolve_theme_spec`:
+
+```python
+loaded = load_theme_data("skytem.manifest.yaml", grid_meta=meta)
+spec = resolve_theme_spec(loaded.spec_name, n_prereq, loaded.spec_params,
+                          loaded.spec_options)
+```
 
 ---
 
@@ -475,7 +518,7 @@ _notes:
   filtering: none.
   attribute_columns:
     depth: raw interpreted boundary depth (m); NaN where a boundary is unresolved.
-    doi: raw depth-of-investigation (m); NaN preserved (the spec fills it).
+    doi: raw depth-of-investigation (m); NaN preserved (the spec decides, see §2.3).
 ```
 
 **`reflector_points.csv`** (first rows)

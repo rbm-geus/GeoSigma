@@ -6,12 +6,11 @@
 name: PACES
 search_radius: 1
 cert_fun: FRAFA_apr2023
-combine: nearest
 
-# attribute -> tie reducer. PACES needs only the interpreted boundary depth;
-# its depth-of-investigation is fixed at 18 m, folded into the mask below.
-attributes:
-  depth: mean
+# The per-point inputs. PACES needs only the interpreted boundary depth; its
+# depth of investigation is fixed at 18 m, folded into the mask below. (Each
+# point is used with its own values: selection: min_variance, the default.)
+attributes: [depth]
 
 # Per-layer correlation range. Two regimes: the Quaternary layers use the graded
 # complexity table; the pre-Quaternary layers (L14 onward) use a flat 500 m range.
@@ -21,7 +20,8 @@ range_model:
   - layers: "L14-L19"                       # pre-Quaternary
     range_by_complexity: [500, 500, 500, 500, 500]
 
-# var0 grows with interpreted depth; flat plateau half-width; mask below DOI=18 m.
+# var0 grows with interpreted depth; flat plateau half-width. The mask is the
+# depth criterion: PACES cannot see a boundary deeper than 18 m.
 var0: "(0.5 * maximum(2, 0.25*depth))**2"
 kernel: "75"
 mask: "depth > 18"

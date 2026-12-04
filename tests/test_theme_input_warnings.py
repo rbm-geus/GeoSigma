@@ -45,9 +45,6 @@ def _build(thick):
 def test_no_warning_for_positive_thickness():
     with warnings.catch_warnings():
         warnings.simplefilter("error", GeoSigmaWarning)
-        warnings.filterwarnings(
-            "ignore", message=r".*reducers .* are not used", category=GeoSigmaWarning
-        )
         _build([[5.0, 8.0, 12.0], [5.0, 8.0, 12.0]])
 
 

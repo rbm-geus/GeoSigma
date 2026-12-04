@@ -4,11 +4,15 @@ GeoSigma started as a translation of the MATLAB code behind the national
 hydrostratigraphic model of Denmark (`matlab_reference/`). The two halves of
 the library relate to that code differently:
 
-- **The variance-map tool (v0.1.0, `geosigma.themes`)** reproduces the MATLAB
-  output. The built-in themes are validated cell by cell against MATLAB
-  reference grids (see *Validation status* in the [README](../README.md)).
-  Errors in the MATLAB themes are not reproduced by default; they are
-  listed under *MATLAB errors not reproduced* below.
+- **The variance-map tool (v0.1.0, `geosigma.themes`)** can reproduce the
+  MATLAB output: with the settings of the validation harness the built-in
+  themes are validated cell by cell against MATLAB reference grids (see
+  *Validation status* in the [README](../README.md)). Its defaults depart from
+  MATLAB where MATLAB departs from the published method or is in error: each
+  cell takes the lowest-variance data point that reaches the layer, as in
+  Madsen et al. (2026), not the nearest point (see *Point selection* below).
+  Errors in the MATLAB themes are not reproduced by default; they are listed
+  under *MATLAB errors not reproduced* below.
 - **The simulation (v1.0.0: `geosigma.preprocess`, `geosigma.kriging`,
   `geosigma.assembly`)** implements the method published in
   Madsen et al. (2026), *Mathematical Geosciences*, with **deliberate
@@ -38,6 +42,8 @@ back in line with MATLAB.
 | Unknown complexity (themes) | Class 0 blanked in every layer | MATLAB: blanked in the first modelled layer only (eight themes) | Not available (validation harness only) |
 | Borehole logs as point measurements (themes) | Plateau 0 and the geophysical two-regime range model | MATLAB: 150 m plateau, graded range table in every layer (`get_GAMMALOG_theme.m`, `get_RESLOG_theme.m`) | Not available (validation harness only) |
 | Borehole-log mask (themes) | GAMMALOG/RESLOG mask boundaries below the log's reach (`depth > doi`, `doi` = `maxdepth`) | MATLAB: `thick < depth`, which never fires on the national data (`get_GAMMALOG_theme.m`, `get_RESLOG_theme.m`) | Not available (validation harness only) |
+| Point selection (themes) | `selection="min_variance"`: per layer, the lowest-variance point among those in the window that reach the layer (Madsen et al. 2026, Eq. 13) | MATLAB: the nearest point once for all layers, then the depth mask (every `get_*_theme.m`) | `selection="nearest"` |
+| Data points without `doi` (themes) | Left out with a warning (`missing_doi="omit"`); PACEP/MEP fill as in MATLAB | MATLAB: kept; a `NaN` `doi` disables the depth mask for that point | Not available (the national data have no such points outside PACEP/MEP) |
 | Certainty function (themes) | Danish specs use `kernel_with_point_tail` | MATLAB national run: `ILM_sep2023` (sign error); also `RBM_oct2023` (jump at the plateau edge) | `cert_fun_name="ILM_sep2023"` (or `"RBM_oct2023"`) with `allow_legacy_cert_fun=True` |
 
 ## Deliberate deviations (simulation, v1.0.0)
@@ -162,6 +168,78 @@ region-specific logic driven by `landsdel_switch`, and the onshore-mask test
 for "not simulated here". Unsimulated cells are given as NaN instead.
 
 ## Deliberate deviations (variance maps, v0.1.0)
+
+### Point selection: the lowest-variance reaching point
+
+Module: `geosigma.themes.base.build_theme`, `ThemeSpec.selection`. MATLAB:
+every `get_*_theme.m` (`dist = min(distances)`, `filt_mindist = distances ==
+dist`, then `doi_filter = local_doi < local_depth`).
+
+The published method takes, at each cell, "the lowest uncertainty from the
+contributing data points" (Madsen et al. 2026, Appendix A, p. 904, and Eq. 13,
+p. 905). The MATLAB code instead takes the **nearest** point in the window,
+once for all layers, reduces the attributes of equally near points (mean, min,
+max or first), and applies the depth mask afterwards. Where the nearest point
+does not reach a boundary — a short log, a shallow sounding, a point whose
+`var0` is a placeholder — the cell gets no information from the theme, even if
+another point in the window does reach the boundary: the nearest point casts a
+shadow.
+
+GeoSigma follows the paper by default (`selection="min_variance"`). For each
+layer, every point in the window that reaches the layer — the depth mask does
+not fire on the point's own attributes, its depth is finite and the layer is
+active — is evaluated with its own `var0` and plateau half-width and the cell's
+correlation range, and the cell keeps the lowest variance. `post_reduce_fn`
+runs on the points first, so PACEP and MEP fill a missing `doi` per point.
+Reducers are not used. `selection="nearest"` is the MATLAB method, unchanged;
+the validation harness sets it (in `matlab_spec()`), and with it the
+validation is bit-identical to before.
+
+Effect on Jylland (43 layers, full grid, each theme alone with the GeoSigma
+specs; standard deviation of the theme in metres):
+
+| Theme | Informed cell-layers, nearest → min_variance | Newly informed (median std) | Changed informed cell-layers | Median std there, before → after |
+|---|---|---|---|---|
+| SkyTEM | 19 612 749 → 23 654 933 | 4 042 184 (17.5) | 5 132 331 | 7.83 → 6.66 |
+| fewTEM | 29 635 433 → 31 875 154 | 2 239 721 (27.3) | 5 098 540 | 9.32 → 7.09 |
+| PACES | 1 415 178 → 1 542 940 | 127 762 (2.0) | 348 532 | 1.66 → 1.37 |
+| MEP | 603 610 → 673 550 | 69 940 (8.3) | 206 737 | 3.63 → 3.26 |
+| REFSEIS | 6 953 165 → 7 063 976 | 110 811 (34.3) | 0 | — |
+| tTEM | 389 992 → 454 697 | 64 705 (8.8) | 37 635 | 3.40 → 2.68 |
+| manyTEM | 114 044 → 183 335 | 69 291 (67.8) | 60 066 | 62.92 → 48.25 |
+| PACEP | 127 129 → 144 369 | 17 240 (4.5) | 19 217 | 3.68 → 3.09 |
+| GAMMALOG | 397 856 → 412 800 | 14 944 (9.3) | 0 | — |
+| RESLOG | 282 733 → 288 112 | 5 379 (40.0) | 721 | 12.41 → 10.86 |
+
+No cell-layer loses information. The newly informed cells are the shadows of
+the nearest-point rule. In the cells that were informed before, a farther point
+wins where it is more precise. For SkyTEM and fewTEM almost all of these changes
+come from a lower `var0` at the winning point: a thinner inversion layer
+(SkyTEM) or a shallower boundary (fewTEM, whose `var0` grows with depth), with
+a typical change of a few decimetres. A larger plateau decides in fewer than
+1.5 % of them, and ties between equally near points in fewer than a thousand. About
+1.06 million of fewTEM's changed cell-layers had a standard deviation of about
+100 m before: the nearest sounding saw the boundary shallower than 10 m, where
+the fewTEM `var0` is the placeholder 10000. Their standard deviation falls to a
+few metres.
+
+The selection costs computing time: on the full Jylland grid SkyTEM takes about
+three to four times as long as with the nearest point, fewTEM about twice as long.
+
+### Data points without a depth of investigation
+
+Module: `geosigma.themes.base.build_theme`, `ThemeSpec.missing_doi`. MATLAB:
+the themes keep every point.
+
+In MATLAB a point without `doi` stays in the theme; the comparison `local_doi <
+local_depth` is false for `NaN`, so such a point informs every boundary, at any
+depth. GeoSigma leaves points without `doi` out of a theme whose spec reads
+`doi` (`missing_doi="omit"`, with a warning), or stops (`"raise"`), and stops
+anyway when more than `max_missing_doi_fraction` of the points lack it. PACEP
+and MEP keep MATLAB's fill (`"fill"`: 15 m, and the mean `doi`); they now say so
+when they fill. The national inputs have no points without `doi` outside PACEP
+and MEP (the TEM converters estimate a missing `doi` with `resolve_doi`, as
+MATLAB does), so the validation is unaffected.
 
 ### Borehole logs: point measurements without a plateau
 

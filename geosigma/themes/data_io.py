@@ -47,7 +47,9 @@ Manifest schema (mapping ``ThemeData`` + spec resolution)::
     spec_params:                # data-derived scalars the spec factory needs
       active_layers: [12, 13, ...]
     spec_options:               # optional: override fields of the built-in spec
-      selection: nearest        #   (allowed keys: SPEC_OPTIONS)
+      selection: nearest        #   min_variance (default) | nearest
+      missing_doi: raise        #   omit | raise | fill (fill: PACEP, MEP only)
+      max_missing_doi_fraction: 0.2
 
 The complexity contract (explicit — no silent default)
 ------------------------------------------------------
@@ -538,7 +540,7 @@ def load_theme_data(
 
 
 #: Fields of a built-in spec that a manifest may override in ``spec_options``.
-SPEC_OPTIONS = ("selection",)
+SPEC_OPTIONS = ("selection", "missing_doi", "max_missing_doi_fraction")
 
 
 def _spec_options(options, where) -> dict:

@@ -192,7 +192,7 @@ borehole_spec = load_spec(
         # Flat certainty plateau within `kernel` metres of a borehole, then a
         # Gaussian decay over `range` — so a borehole informs its whole window.
         "cert_fun": "FRAFA_apr2023",
-        "attributes": {"depth": "mean", "doi": "max"},
+        "attributes": ["depth", "doi"],
         "range_model": [{"layers": "all", "range_by_complexity": [400] * 5}],
         "var0": "(0.5 * maximum(1, 0.02 * depth))**2",
         "kernel": "50",

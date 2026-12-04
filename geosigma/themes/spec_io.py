@@ -11,24 +11,54 @@ range, and the ``var0``/``kernel``/``mask`` formulae — is simple enough to be
 expressed in a YAML file. This module is that front-end, so a practitioner
 *without deep Python experience* can configure a theme for their own data type.
 
-The mapping is one-to-one with :class:`ThemeSpec`::
+The mapping is one-to-one with :class:`ThemeSpec`. A full example::
 
     name: droneTEM
     search_radius: 4
     cert_fun: kernel_with_point_tail   # a name from certainty_functions
-    combine: nearest               # only 'nearest' (the engine); see below
+    points_per_cell: 1             # optional; only 1 (see below)
     selection: min_variance        # optional: min_variance (default) | nearest
-    attributes:                    # name -> tie reducer (mean|min|max|first)
-      depth: mean
-      thick: min
-      doi:   mean
+    attributes: [depth, thick, doi]    # the per-point inputs the formulae use
     range_model:                   # model-agnostic per-layer range config
       - layers: "L01-L04"          # 1-based label range (or 'all', or [0,1,2])
         range_by_complexity: [50, 300, 250, 150, 80]
     var0:   "(0.5 * 1.2 * thick)**2"     # expression over the attributes
     kernel: "maximum(depth, 60)"
-    mask:   "doi < depth"                # cell -> NODATA where this is true
+    mask:   "doi < depth"                # the depth criterion (see below)
     active_layers: [0, 1, 2, 3]          # optional; layers this source informs
+    missing_doi: omit                    # optional: omit (default) | raise
+    max_missing_doi_fraction: 0.5        # optional; share "omit" may remove
+
+``selection`` decides which data point informs a cell (see
+:attr:`~geosigma.themes.base.ThemeSpec.selection`). With the default
+``min_variance`` each point is used with its own attributes, so
+``attributes`` is a plain list. With ``selection: nearest`` (the MATLAB
+method) equally near points are reduced, and ``attributes`` must map each name
+to its reducer (``mean`` | ``min`` | ``max`` | ``first``)::
+
+    selection: nearest
+    attributes:
+      depth: mean
+      thick: min
+      doi:   mean
+
+A mapping in a ``min_variance`` spec loads, with a
+:class:`~geosigma.themes.combine.GeoSigmaWarning` that the reducers are not
+used.
+
+``points_per_cell`` is how many data points inform one cell. The theme engine
+uses one; summing the certainty of the up-to-three nearest points is the
+borehole builder (:func:`geosigma.themes.well.build_well_theme`), which has no
+YAML form. The key was called ``combine: nearest`` before; that spelling still
+loads, with a warning.
+
+``mask`` is the theme's **depth criterion**: it is true where the source
+cannot see the layer boundary (e.g. ``doi < depth``, or a fixed depth such as
+``depth > 18``). ``missing_doi`` says what happens to data points without
+``doi`` in a spec that reads it: ``omit`` leaves them out with a warning,
+``raise`` stops. The third value of
+:attr:`~geosigma.themes.base.ThemeSpec.missing_doi`, ``fill``, needs a Python
+``post_reduce_fn`` and is not available in YAML.
 
 The ``range_model`` block is the model-agnostic replacement for the former
 Danish ``n_prereq`` field (see :class:`~geosigma.themes.base.RangeGroup`): a
@@ -40,20 +70,21 @@ ambiguity entirely.
 
 The expression mini-language
 ----------------------------
-``var0``, ``kernel`` and ``mask`` are strings evaluated against the reduced
-attribute grids (``depth``, ``thick``, ``doi``, …) — exactly the mapping the
-Python callables receive. Only arithmetic, comparisons, boolean ``and``/``or``
-and a small whitelist of numpy functions (:data:`_ALLOWED_FUNCS`) are permitted;
-the strings are parsed with :mod:`ast` and any other construct (attribute access,
-indexing, calls to non-whitelisted names, imports, …) is rejected, so loading a
-spec never executes arbitrary code. New *certainty kernels* still belong in
-``certainty_function_definer`` / :mod:`geosigma.themes.certainty_functions`, not
-here (see ``CLAUDE.md``).
+``var0``, ``kernel`` and ``mask`` are strings evaluated against the
+attributes (``depth``, ``thick``, ``doi``, …) — exactly the mapping the Python
+callables receive: each point's own values with ``selection: min_variance``,
+the reduced cell values with ``selection: nearest``. Only arithmetic,
+comparisons, boolean ``and``/``or`` and a small whitelist of numpy functions
+(:data:`_ALLOWED_FUNCS`) are permitted; the strings are parsed with
+:mod:`ast` and any other construct (attribute access, indexing, calls to
+non-whitelisted names, imports, …) is rejected, so loading a spec never
+executes arbitrary code. New *certainty kernels* still belong in
+:mod:`geosigma.themes.certainty_functions`, not here (see ``CLAUDE.md``).
 
 Not expressible in YAML
 -----------------------
-``post_reduce_fn`` (PACEP/MEP per-cell DOI fill) has no declarative form and is
-intentionally omitted; themes needing it stay Python-authored.
+``post_reduce_fn`` (the PACEP/MEP doi fill) has no declarative form, and so
+neither has ``missing_doi: fill``; themes needing it stay Python-authored.
 """
 
 from __future__ import annotations
@@ -84,11 +115,14 @@ _ALLOWED_FUNCS = {
     "clip": np.clip,
 }
 
-#: The combine modes the windowed engine implements. ``sum_n_nearest`` (summed
-#: precision of the N nearest sources) is the *well* builder's behaviour and has
-#: its own path (:func:`geosigma.themes.well.build_well_theme`), so it is not a
+#: How many data points the theme engine lets inform one cell. Summing the
+#: up-to-three nearest points is the *borehole* builder's behaviour and has its
+#: own path (:func:`geosigma.themes.well.build_well_theme`), so it is not a
 #: ThemeSpec/`build_theme` option.
-_SUPPORTED_COMBINE = ("nearest",)
+_SUPPORTED_POINTS_PER_CELL = (1,)
+
+#: ``missing_doi`` values a YAML spec may use (``fill`` needs Python).
+_YAML_MISSING_DOI = ("omit", "raise")
 
 
 # ---------------------------------------------------------------------------
@@ -278,17 +312,51 @@ def load_spec(d: Mapping[str, Any]) -> ThemeSpec:
         )
     check_legacy_certainty_function(cert_fun, allow_legacy)
 
-    combine = d.get("combine", "nearest")
-    if combine not in _SUPPORTED_COMBINE:
-        raise ValueError(
-            f"combine={combine!r} is not supported by build_theme "
-            f"(supported: {list(_SUPPORTED_COMBINE)}). The summed-N-nearest mode "
-            f"is the well builder (geosigma.themes.well)."
-        )
+    _check_points_per_cell(d)
 
-    attributes = dict(d["attributes"])  # name -> reducer
-    if not attributes:
+    selection = str(d.get("selection", "min_variance"))
+    raw = d["attributes"]
+    if isinstance(raw, Mapping):
+        attr_names = tuple(raw)
+        reducers = dict(raw)
+        if reducers and selection == "min_variance":
+            import warnings
+
+            from .combine import GeoSigmaWarning
+
+            warnings.warn(
+                f"theme spec {d.get('name')!r}: selection='min_variance' uses "
+                "each point's own attributes, so the reducers given under "
+                f"'attributes' ({reducers}) are not used; they apply only to "
+                "selection: nearest. List the attributes instead, e.g. "
+                f"attributes: [{', '.join(attr_names)}].",
+                GeoSigmaWarning,
+                stacklevel=2,
+            )
+    elif isinstance(raw, (list, tuple)):
+        attr_names = tuple(str(a) for a in raw)
+        reducers = {}
+        if selection == "nearest":
+            raise ValueError(
+                f"theme spec {d.get('name')!r}: selection: nearest reduces "
+                "equally near points, so 'attributes' must map each name to a "
+                "reducer (mean | min | max | first), e.g. {depth: mean}"
+            )
+    else:
+        raise ValueError(
+            f"'attributes' must be a list of names or a mapping name -> "
+            f"reducer, got {raw!r}"
+        )
+    if not attr_names:
         raise ValueError("theme spec needs at least one attribute")
+
+    missing_doi = str(d.get("missing_doi", "omit"))
+    if missing_doi not in _YAML_MISSING_DOI:
+        raise ValueError(
+            f"missing_doi: {missing_doi!r} is not available in a YAML spec "
+            f"(use {' or '.join(_YAML_MISSING_DOI)}). 'fill' needs a Python "
+            "post_reduce_fn that fills the doi; write the spec in Python for it."
+        )
 
     range_model = [
         RangeGroup(
@@ -298,14 +366,13 @@ def load_spec(d: Mapping[str, Any]) -> ThemeSpec:
         for g in d["range_model"]
     ]
 
-    attr_names = tuple(attributes)
     return ThemeSpec(
         name=str(d["name"]),
         search_radius=int(d["search_radius"]),
         range_model=range_model,
         cert_fun_name=cert_fun,
         attributes=attr_names,
-        reducers=attributes,
+        reducers=reducers,
         var0_fn=compile_expr(d["var0"], attr_names),
         kernel_fn=compile_expr(d["kernel"], attr_names),
         mask_fn=compile_expr(d["mask"], attr_names),
@@ -315,8 +382,39 @@ def load_spec(d: Mapping[str, Any]) -> ThemeSpec:
             else None
         ),
         allow_legacy_cert_fun=allow_legacy,
-        selection=str(d.get("selection", "min_variance")),
+        selection=selection,
+        missing_doi=missing_doi,
+        max_missing_doi_fraction=float(d.get("max_missing_doi_fraction", 0.5)),
     )
+
+
+def _check_points_per_cell(d):
+    """Validate ``points_per_cell`` (and the old spelling ``combine``)."""
+    if "combine" in d:
+        if d["combine"] != "nearest":
+            raise ValueError(
+                f"combine={d['combine']!r} is not supported; the key is now "
+                "points_per_cell, and build_theme supports only 1. Summing the "
+                "nearest points is the borehole builder (geosigma.themes.well)."
+            )
+        import warnings
+
+        from .combine import GeoSigmaWarning
+
+        warnings.warn(
+            "theme spec key 'combine: nearest' is renamed 'points_per_cell: 1' "
+            "(so it is not confused with 'selection'); please update the spec.",
+            GeoSigmaWarning,
+            stacklevel=3,
+        )
+    n = d.get("points_per_cell", 1)
+    if n not in _SUPPORTED_POINTS_PER_CELL:
+        raise ValueError(
+            f"points_per_cell={n!r} is not supported by build_theme "
+            f"(supported: {list(_SUPPORTED_POINTS_PER_CELL)}). Summing the "
+            "up-to-three nearest points is the borehole builder "
+            "(geosigma.themes.well)."
+        )
 
 
 def dump_spec(spec: ThemeSpec) -> dict:
@@ -347,9 +445,9 @@ def dump_spec(spec: ThemeSpec) -> dict:
         "name": spec.name,
         "search_radius": int(spec.search_radius),
         "cert_fun": spec.cert_fun_name,
-        "combine": "nearest",
+        "points_per_cell": 1,
         "selection": spec.selection,
-        "attributes": dict(spec.reducers),
+        "attributes": (dict(spec.reducers) if spec.reducers else list(spec.attributes)),
         "range_model": [
             {
                 "layers": format_layers(g.layers),
@@ -365,6 +463,9 @@ def dump_spec(spec: ThemeSpec) -> dict:
         out["active_layers"] = [int(i) for i in spec.active_layers]
     if spec.allow_legacy_cert_fun:
         out["allow_legacy_cert_fun"] = True
+    if "doi" in spec.attributes:
+        out["missing_doi"] = spec.missing_doi
+        out["max_missing_doi_fraction"] = float(spec.max_missing_doi_fraction)
     return out
 
 

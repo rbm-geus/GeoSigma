@@ -727,7 +727,7 @@ def test_build_theme_golden():
     grid_x, grid_y, xs, ys, attributes, _, complexity, n_layers = _synthetic_case()
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     grids = {
-        spec.name: build_theme(data, _nearest(spec), grid_x, grid_y, n_layers)
+        spec.name: build_theme(data, spec, grid_x, grid_y, n_layers)
         for spec in [
             theme_specs.paces_spec(n_prereq=2),
             theme_specs.gammalog_spec(n_prereq=2),

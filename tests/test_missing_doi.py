@@ -51,9 +51,6 @@ def _build(data, spec=None, **kw):
 def _no_geosigma_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error", GeoSigmaWarning)
-        warnings.filterwarnings(
-            "ignore", message=r".*reducers .* are not used", category=GeoSigmaWarning
-        )
         yield
 
 

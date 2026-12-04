@@ -38,6 +38,13 @@ fires (see ``docs/deviations_from_matlab.md``). To reproduce the MATLAB grids,
 use ``attributes=("depth", "thick")``, ``reducers={"depth": "mean", "thick":
 "min"}`` and ``mask_fn=lambda a: a["thick"] < a["depth"]``.
 
+**Point selection.** The third deliberate change: each cell takes, per layer,
+the lowest-variance point among those in its window that reach the layer
+(``selection="min_variance"``, the default; Madsen et al. 2026, Eq. 13). The
+MATLAB themes take the nearest point once for all layers and mask afterwards.
+The ``reducers`` on these specs are MATLAB's tie reductions and act only with
+``selection="nearest"``, which reproduces the MATLAB grids.
+
 **Borehole logs are point measurements.** A gamma or resistivity log is a
 geophysical measurement made with an instrument in the borehole, so the logs
 go through the same engine, kernel and range model as the other geophysical
@@ -141,10 +148,11 @@ def pacep_spec(
     Like PACES, ``get_PACEP_theme.m`` takes the run's ``cert_fun_choice``
     (defaulting to ``FRAFA_apr2023``); the Jylland reference run used the legacy
     ``ILM_sep2023``. The default here is ``kernel_with_point_tail`` (see the
-    module docstring). ``var0 = (0.5*max(5, 0.5*depth))^2`` and missing DOI is filled
-    **per-cell after reduction** with a constant 15 (see ``post_reduce_fn``),
-    then cells whose boundary lies below the DOI are masked. The spec
-    therefore has ``missing_doi="fill"``: points without DOI are kept.
+    module docstring). ``var0 = (0.5*max(5, 0.5*depth))^2`` and a missing DOI
+    is filled with a constant 15 m (``post_reduce_fn``; per point, or per cell
+    after the window pass with ``selection="nearest"`` as in MATLAB); then the
+    boundary must lie above the DOI. The spec therefore has
+    ``missing_doi="fill"``: points without DOI are kept.
     """
     return ThemeSpec(
         name="PACEP",
@@ -166,7 +174,8 @@ def pacep_spec(
 
 
 def _pacep_post_reduce(a):
-    # MATLAB: local_doi(isnan(local_doi)) = 15  (per-cell, after the window pass).
+    # MATLAB: local_doi(isnan(local_doi)) = 15 (per cell, after the window pass;
+    # here per point with selection="min_variance").
     a["doi"] = np.where(np.isnan(a["doi"]), 15.0, a["doi"])
     return a
 
@@ -181,13 +190,16 @@ def mep_spec(
     * **Acquisition-type-dependent ``var0``.** Each data point is classified
       ``wenner_2d`` (datasubtype starting ``"wen"``) or not. ``var0`` uses
       ``0.5*max(2.4, 0.25*depth)`` for wenner-2D points and
-      ``0.5*max(1.25, 0.15*depth)`` otherwise. The type is selected by the
-      ``first`` reducer — the first data point in each cell's window, **not** the
-      nearest — exactly as the MATLAB ``local_MEP_type = Type(filt)(1)``.
-    * **DOI fill.** Missing DOI is filled per-cell after reduction with
-      ``doi_fill`` — the mean of the source's non-NaN ``doilower`` values, which
-      the adapter computes from the (filtered) point set and passes in. The
-      spec therefore has ``missing_doi="fill"``: points without DOI are kept.
+      ``0.5*max(1.25, 0.15*depth)`` otherwise. With
+      ``selection="min_variance"`` each point uses its own type. With
+      ``"nearest"`` the type is selected by the ``first`` reducer — the first
+      data point in each cell's window, **not** the nearest — exactly as the
+      MATLAB ``local_MEP_type = Type(filt)(1)``.
+    * **DOI fill.** A missing DOI is filled with ``doi_fill`` — the mean of the
+      source's non-NaN ``doilower`` values, which the adapter computes from the
+      (filtered) point set and passes in (per point, or per cell after the
+      window pass with ``selection="nearest"``). The spec therefore has
+      ``missing_doi="fill"``: points without DOI are kept.
 
     Like PACES/PACEP, the MATLAB default ``cert_fun_choice`` is ``FRAFA_apr2023``
     but the Jylland reference run used the legacy ``ILM_sep2023``. The default
@@ -239,8 +251,9 @@ def gammalog_spec(n_prereq: int) -> ThemeSpec:
     A log is a point measurement: plateau half-width 0, so the certainty decays
     as a pure Gaussian from the log. ``doi`` is the log's reach: the maximum
     depth below terrain the log covers, one value per log. A boundary deeper
-    than the log (``depth > doi``) gets no information from it. Where several
-    logs tie at the nearest distance, the shallowest reach is used (``min``).
+    than the log (``depth > doi``) gets no information from it. With
+    ``selection="nearest"``, where several logs tie at the nearest distance,
+    the shallowest reach is used (``min``).
     """
     return ThemeSpec(
         name="GAMMALOG",
@@ -281,8 +294,9 @@ def reslog_spec(n_prereq: int) -> ThemeSpec:
     A log is a point measurement: plateau half-width 0, so the certainty decays
     as a pure Gaussian from the log. ``doi`` is the log's reach: the maximum
     depth below terrain the log covers, one value per log. A boundary deeper
-    than the log (``depth > doi``) gets no information from it. Where several
-    logs tie at the nearest distance, the shallowest reach is used (``min``).
+    than the log (``depth > doi``) gets no information from it. With
+    ``selection="nearest"``, where several logs tie at the nearest distance,
+    the shallowest reach is used (``min``).
     """
     return ThemeSpec(
         name="RESLOG",
@@ -335,9 +349,9 @@ def skytem_spec(
     ``get_SkyTEM_theme.m`` takes the run's ``cert_fun_choice`` (defaulting to
     ``FRAFA_apr2023``); the Jylland reference run used the legacy
     ``ILM_sep2023``, and the default here is ``kernel_with_point_tail`` (see the
-    module docstring). ``var0`` is driven by the **minimum** model thickness over
-    the nearest-point ties (not the mean), and the plateau half-width is
-    ``max(2*depth, 75)``.
+    module docstring). ``var0`` is driven by the inversion-layer thickness (with
+    ``selection="nearest"``: the **minimum** over the nearest-point ties, not the
+    mean), and the plateau half-width is ``max(2*depth, 75)``.
     """
     return ThemeSpec(
         name="SkyTEM",

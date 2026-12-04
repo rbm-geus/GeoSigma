@@ -6,12 +6,10 @@
 name: droneTEM
 search_radius: 4
 cert_fun: kernel_with_point_tail
-combine: nearest
 
-attributes:
-  depth: mean
-  thick: min
-  doi: mean
+# The per-point inputs the formulae below use. Each sounding is used with its
+# own values (selection: min_variance, the default), so no reducers are given.
+attributes: [depth, thick, doi]
 
 # No regime change: a SINGLE group covering all layers. (A different CRS / layer
 # count than the Danish model is fine — nothing here is Denmark-specific.)
