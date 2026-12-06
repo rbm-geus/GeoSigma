@@ -687,6 +687,34 @@ def test_log_specs_mask_boundaries_below_log_reach(factory):
 
 
 @pytest.mark.parametrize(
+    "factory, threshold",
+    [
+        (theme_specs.skytem_spec, 5.0),
+        (theme_specs.fewtem_spec, 10.0),
+        (theme_specs.manytem_spec, 7.0),
+        (theme_specs.ttem_spec, 2.0),
+        (theme_specs.gammalog_spec, 3.0),
+        (theme_specs.reslog_spec, 10.0),
+    ],
+)
+def test_shallow_boundaries_are_masked(factory, threshold):
+    """A boundary shallower than the theme's threshold is masked (NODATA), not
+    given MATLAB's placeholder var0; one at the threshold is informed."""
+    grid_x = np.arange(5) * 100.0
+    grid_y = np.arange(5) * 100.0
+    xs, ys = np.array([200.0]), np.array([200.0])
+    attributes = {
+        "depth": np.array([[threshold - 0.5, threshold]]),
+        "thick": np.array([[5.0, 5.0]]),
+        "doi": np.array([100.0]),
+    }
+    data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=None)
+    grid = build_theme(data, factory(n_prereq=2), grid_x, grid_y, 2)
+    assert np.all(grid[:, :, 0] == NODATA_VARIANCE)
+    assert grid[2, 2, 1] < 1000.0
+
+
+@pytest.mark.parametrize(
     "factory", [theme_specs.gammalog_spec, theme_specs.reslog_spec]
 )
 def test_log_specs_decay_as_pure_gaussian_from_the_log(factory):

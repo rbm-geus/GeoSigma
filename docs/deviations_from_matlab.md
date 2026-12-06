@@ -43,6 +43,7 @@ back in line with MATLAB.
 | Borehole logs as point measurements (themes) | Plateau 0 and the geophysical two-regime range model | MATLAB: 150 m plateau, graded range table in every layer (`get_GAMMALOG_theme.m`, `get_RESLOG_theme.m`) | Not available (validation harness only) |
 | Borehole-log mask (themes) | GAMMALOG/RESLOG mask boundaries below the log's reach (`depth > doi`, `doi` = `maxdepth`) | MATLAB: `thick < depth`, which never fires on the national data (`get_GAMMALOG_theme.m`, `get_RESLOG_theme.m`) | Not available (validation harness only) |
 | Point selection (themes) | `selection="min_variance"`: per layer, the lowest-variance point among those in the window that reach the layer (Madsen et al. 2026, Eq. 13) | MATLAB: the nearest point once for all layers, then the depth mask (every `get_*_theme.m`) | `selection="nearest"` |
+| Shallow boundaries (themes) | SkyTEM, fewTEM, manyTEM, tTEM, GAMMALOG and RESLOG mask a boundary shallower than a fixed depth (`depth < 5`, `10`, `7`, `2`, `3`, `10`) | MATLAB: a placeholder `var0` there (10000 for fewTEM and tTEM, 100000 for the rest) | Not available (validation harness only) |
 | Data points without `doi` (themes) | Left out with a warning (`missing_doi="omit"`); PACEP/MEP fill as in MATLAB | MATLAB: kept; a `NaN` `doi` disables the depth mask for that point | Not available (the national data have no such points outside PACEP/MEP) |
 | Certainty function (themes) | Danish specs use `kernel_with_point_tail` | MATLAB national run: `ILM_sep2023` (sign error); also `RBM_oct2023` (jump at the plateau edge) | `cert_fun_name="ILM_sep2023"` (or `"RBM_oct2023"`) with `allow_legacy_cert_fun=True` |
 
@@ -225,6 +226,58 @@ few metres.
 
 The selection costs computing time: on the full Jylland grid SkyTEM takes about
 three to four times as long as with the nearest point, fewTEM about twice as long.
+
+### Shallow boundaries: a mask instead of a placeholder `var0`
+
+Module: `geosigma.themes.themes` (the SkyTEM, fewTEM, manyTEM, tTEM, GAMMALOG
+and RESLOG specs). MATLAB: `var0map(local_depth<thr) = value` in
+`get_SkyTEM_theme.m:231`, `get_fewTEM_theme.m:214`, `get_manyTEM_theme.m:216`,
+`get_tTEM_theme.m:211`, `get_GAMMALOG_theme.m:157` and `get_RESLOG_theme.m:158`.
+
+Six MATLAB themes give a boundary shallower than a fixed depth below terrain a
+placeholder `var0` that means "the method cannot see this boundary":
+
+| Theme | Condition | MATLAB `var0` | GeoSigma mask |
+|---|---|---|---|
+| SkyTEM | depth < 5 m | 100000 | `doi < depth \| depth < 5` |
+| fewTEM | depth < 10 m | 10000 | `doi < depth \| depth < 10` |
+| manyTEM | depth < 7 m | 100000 | `doi < depth \| depth < 7` |
+| tTEM | depth < 2 m | 10000 | `doi < depth \| depth < 2` |
+| GAMMALOG | depth < 3 m | 100000 | `depth > doi \| depth < 3` |
+| RESLOG | depth < 10 m | 100000 | `depth > doi \| depth < 10` |
+
+That is a depth criterion, so GeoSigma puts it in the mask. Such a point no
+longer informs the boundary: with `selection="min_variance"` it can no longer
+win a cell with a variance of 10000 or more, and it no longer takes the place
+of a farther point that does see the boundary. The validation harness
+(`matlab_spec()`) puts the placeholder back and drops the depth term from the
+mask; with it the validation is bit-identical to before.
+
+Effect on Jylland (43 layers, full grid, each theme alone with
+`selection="min_variance"`; standard deviation of the theme in metres):
+
+| Theme | Point-layers with the placeholder (points) | Changed cell-layers | Informed → no information | Median std there before |
+|---|---|---|---|---|
+| SkyTEM | 3 063 424 (681 852 of 687 545) | not counted | 0 | — |
+| fewTEM | 1 110 772 (192 127 of 196 222) | 4 786 495 | 2 704 343 (8.5 % of 31.9 million) | 125.9 (5–95 %: 100.7–272) |
+| manyTEM | 7 964 (2 021 of 2 021) | 26 719 | 0 | — |
+| tTEM | 621 694 (176 880 of 178 819) | 99 389 | 37 264 (layers 0–6) | 104.0 (5–95 %: 100.1–223) |
+| GAMMALOG | 941 (233 of 235) | 92 578 | 0 | — |
+| RESLOG | 652 (133 of 133) | 74 499 | 0 | — |
+
+Where the placeholder is 100000, nothing that counted as information is lost:
+`var0` = 100000 already gives a variance of at least the no-information
+sentinel, and the change only sets cells that carried no information (variance
+above 100000) to exactly 100000. SkyTEM was not counted cell by cell; the same
+holds for it. Where the placeholder is 10000 (fewTEM, tTEM), cells with a
+standard deviation of about 100 m or more become "no information". A standard
+deviation of about 100 m contributes almost nothing next to the prior. In
+38 439 fewTEM and 124 tTEM cell-layers the placeholder point had beaten a
+farther point that sees the boundary; that point now decides, and the standard
+deviation there rises by a median factor of about 1.5 (from about 110 m).
+
+The effect table under *Point selection* above was computed with the
+placeholder still in `var0`.
 
 ### Data points without a depth of investigation
 

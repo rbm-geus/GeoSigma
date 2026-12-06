@@ -45,6 +45,17 @@ MATLAB themes take the nearest point once for all layers and mask afterwards.
 The ``reducers`` on these specs are MATLAB's tie reductions and act only with
 ``selection="nearest"``, which reproduces the MATLAB grids.
 
+**Shallow boundaries are masked.** The fourth deliberate change: the MATLAB
+TEM and log themes gave a boundary shallower than a fixed depth a placeholder
+``var0`` (``10000`` or ``100000``) to mean "the method cannot see this
+boundary". Here that is what it is, a depth criterion in the mask: SkyTEM
+``depth < 5``, fewTEM ``depth < 10``, manyTEM ``depth < 7``, tTEM ``depth < 2``,
+GAMMALOG ``depth < 3`` and RESLOG ``depth < 10``. Such a point no longer
+informs the boundary, so with ``selection="min_variance"`` it can neither win
+a cell with a near-useless variance nor stand in for a deeper-reaching point.
+To reproduce the MATLAB grids, put the placeholder back in ``var0`` and drop
+the depth term from the mask (see ``docs/deviations_from_matlab.md``).
+
 **Borehole logs are point measurements.** A gamma or resistivity log is a
 geophysical measurement made with an instrument in the borehole, so the logs
 go through the same engine, kernel and range model as the other geophysical
@@ -264,7 +275,7 @@ def gammalog_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "min"},
         var0_fn=_gammalog_var0,
         kernel_fn=_no_plateau,
-        mask_fn=_below_log_reach,
+        mask_fn=_described(_gammalog_mask, "depth > doi | depth < 3"),
     )
 
 
@@ -281,11 +292,14 @@ def _below_log_reach(a):
     return a["depth"] > a["doi"]
 
 
+def _gammalog_mask(a):
+    """Beyond the log's reach, or shallower than 3 m (MATLAB: var0 100000)."""
+    return _below_log_reach(a) | (a["depth"] < 3.0)
+
+
 def _gammalog_var0(a):
-    # var0 = (0.5*3)^2 = 2.25 everywhere; sentinel 100000 where depth < 3.
-    var0 = (0.5 * 3.0 + a["depth"] * 0.0) ** 2
-    var0[a["depth"] < 3.0] = 100000.0
-    return var0
+    # var0 = (0.5*3)^2 = 2.25 everywhere (depth < 3 is masked).
+    return (0.5 * 3.0 + a["depth"] * 0.0) ** 2
 
 
 def reslog_spec(n_prereq: int) -> ThemeSpec:
@@ -307,15 +321,18 @@ def reslog_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "min"},
         var0_fn=_reslog_var0,
         kernel_fn=_no_plateau,
-        mask_fn=_below_log_reach,
+        mask_fn=_described(_reslog_mask, "depth > doi | depth < 10"),
     )
 
 
+def _reslog_mask(a):
+    """Beyond the log's reach, or shallower than 10 m (MATLAB: var0 100000)."""
+    return _below_log_reach(a) | (a["depth"] < 10.0)
+
+
 def _reslog_var0(a):
-    # var0 = 0.25 + (0.5*0.09*depth)^2 ; sentinel 100000 where depth < 10.
-    var0 = 0.25 + (0.5 * 0.09 * a["depth"]) ** 2
-    var0[a["depth"] < 10.0] = 100000.0
-    return var0
+    # var0 = 0.25 + (0.5*0.09*depth)^2 (depth < 10 is masked).
+    return 0.25 + (0.5 * 0.09 * a["depth"]) ** 2
 
 
 def refseis_spec(n_prereq: int, active_layers) -> ThemeSpec:
@@ -362,15 +379,16 @@ def skytem_spec(
         reducers={"depth": "mean", "thick": "min", "doi": "mean"},
         var0_fn=_skytem_var0,
         kernel_fn=lambda a: np.fmax(2.0 * a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 5.0),
+            "doi < depth | depth < 5",
+        ),
     )
 
 
 def _skytem_var0(a):
-    # var0 = (0.5*1.2*thick_min)^2 ; sentinel 100000 where depth < 5.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 5.0] = 100000.0
-    return var0
+    # var0 = (0.5*1.2*thick_min)^2 (depth < 5 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 def fewtem_spec(n_prereq: int) -> ThemeSpec:
@@ -384,15 +402,16 @@ def fewtem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "mean"},
         var0_fn=_fewtem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 10.0),
+            "doi < depth | depth < 10",
+        ),
     )
 
 
 def _fewtem_var0(a):
-    # var0 = (max(1.2, 0.5*0.15*depth) + 2)^2 ; sentinel 10000 where depth < 10.
-    var0 = (np.fmax(1.2, 0.5 * 0.15 * a["depth"]) + 2.0) ** 2
-    var0[a["depth"] < 10.0] = 10000.0
-    return var0
+    # var0 = (max(1.2, 0.5*0.15*depth) + 2)^2 (depth < 10 is masked).
+    return (np.fmax(1.2, 0.5 * 0.15 * a["depth"]) + 2.0) ** 2
 
 
 def manytem_spec(n_prereq: int) -> ThemeSpec:
@@ -406,15 +425,16 @@ def manytem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "thick": "mean", "doi": "mean"},
         var0_fn=_manytem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 7.0),
+            "doi < depth | depth < 7",
+        ),
     )
 
 
 def _manytem_var0(a):
-    # var0 = (0.5*1.2*thick)^2 ; sentinel 100000 where depth < 7.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 7.0] = 100000.0
-    return var0
+    # var0 = (0.5*1.2*thick)^2 (depth < 7 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 def ttem_spec(n_prereq: int) -> ThemeSpec:
@@ -428,15 +448,16 @@ def ttem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "thick": "mean", "doi": "mean"},
         var0_fn=_ttem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 2.0),
+            "doi < depth | depth < 2",
+        ),
     )
 
 
 def _ttem_var0(a):
-    # var0 = (0.5*1.2*thick)^2 ; sentinel 10000 where depth < 2.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 2.0] = 10000.0
-    return var0
+    # var0 = (0.5*1.2*thick)^2 (depth < 2 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 #: The built-in theme specs, keyed by the name a manifest uses in ``spec:``.
