@@ -124,6 +124,8 @@ data relative to the script file, so they run from any working directory.
 
   ![Expected output of demo_variance_map.py: data locations, per-source themes, the model theme, and the combined variance for four layers](docs/images/demo_variance_map.png)
 
+  The borehole circles look larger in the south than in the north. That is contrast only: at the same distance from a borehole the combined variance in the north, where droneTEM adds information, is lower than or equal to that in the south. The circles stand out farther in the south because the background there is the model theme alone, which is higher.
+
 - `demo_region_config.py`: describe a model's layers and surface files with a `RegionConfig`.
 - `demo_load_hydrostrat_model_geotiff.py`, `demo_load_jutland_hydrostrat_model.py`, `demo_load_hydrostrat_layer_geotiff.py`: load and plot the sample Jutland model (GeoTIFF).
 - `demo_load_funen_hydrostrat_model.py`: load a model supplied as ESRI ASCII grids (Funen).

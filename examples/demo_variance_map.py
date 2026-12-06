@@ -277,11 +277,24 @@ def no_info_masked(grid):
 fig, axs = plt.subplots(2, 5, figsize=(21, 8.5))
 
 ax = axs[0, 0]
-im = ax.imshow(terrain, origin="lower", extent=extent, cmap="terrain")
-ax.hlines(line_ys, x_min, x_max, color="k", lw=0.3, label="droneTEM lines")
-ax.plot(bh_x, bh_y, "r^", ms=5, label="boreholes")
+# Grey terrain so the coloured data locations stand out.
+im = ax.imshow(terrain, origin="lower", extent=extent, cmap="Greys_r")
+TEM_STYLE = dict(ls="", marker=".", color="#0072B2", mew=0)
+BH_STYLE = dict(ls="", marker="^", color="#E69F00", mec="k", mew=0.6, ms=6)
+ax.plot(drone_x, drone_y, ms=0.8, **TEM_STYLE)
+ax.plot(bh_x, bh_y, **BH_STYLE)
+ax.set_xlim(extent[0], extent[1])
+ax.set_ylim(extent[2], extent[3])
 ax.set_title("Terrain + data locations" + TAG, fontsize=10)
-ax.legend(loc="lower right", fontsize=8)
+ax.legend(
+    handles=[
+        plt.Line2D([], [], ms=6, label="droneTEM soundings", **TEM_STYLE),
+        plt.Line2D([], [], label="boreholes", **BH_STYLE),
+    ],
+    loc="lower right",
+    fontsize=8,
+    framealpha=0.9,
+)
 fig.colorbar(im, ax=ax, label="Elevation [m]")
 
 panels = [
