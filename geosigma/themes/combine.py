@@ -40,6 +40,19 @@ class GeoSigmaWarning(UserWarning):
     """Warning about a modelling choice that GeoSigma accepts but questions."""
 
 
+class ChoiceWarning(GeoSigmaWarning):
+    """A choice made for the user by a built-in spec or a helper function.
+
+    Sent when GeoSigma decides something the data do not say, for example a
+    spec that fills a missing ``doi`` or ignores a ``doi`` the data carry, or
+    :func:`geosigma.preprocess.doi.resolve_doi` estimating one. The result is
+    computed as described; the message says what was chosen and what to do
+    instead. Silence just these messages with::
+
+        warnings.filterwarnings("ignore", category=ChoiceWarning)
+    """
+
+
 def constant_prior(variance_per_layer, shape):
     """Constant background variance per layer, for use as ``prior``.
 

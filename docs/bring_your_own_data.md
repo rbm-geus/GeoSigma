@@ -3,8 +3,10 @@
 GeoSigma's variance-map themes are model-agnostic: the engine never touches raw
 data. It sees only the **locations** where a source informs a layer boundary and
 the per-location **attributes** that govern the uncertainty there, and from those
-plus the distance from each grid cell to the nearest informed location it computes
-the **variance of interpreting that boundary given this one type of information**.
+plus the distance from each grid cell to the informed locations around it, it
+computes the **variance of interpreting that boundary given this one type of
+information**. At each cell and layer it uses the data point that gives the
+lowest variance (choice 2).
 Everything specific to a data type — a geophysical survey, a borehole, a
 digitised interpretation — is expressed as a `ThemeSpec` and a small amount of
 per-point preparation.
@@ -78,14 +80,15 @@ tune the spatial behaviour around them.
 grid cell?
 
 **Parameter.** `ThemeSpec.search_radius` — the half-width, in grid cells, of the
-square window slid over the grid. Within that window the single nearest informed
-location is found; beyond it a point contributes nothing.
+square window slid over the grid. The data points inside that window are the
+candidates to inform the cell (which one is used is choice 2); beyond it a point
+contributes nothing.
 
 **Reasoning for your setting.** This is a statement about **data density and the
 support of a single measurement**, expressed in cells, so it depends on your grid
 resolution. A dense, areally-averaging survey justifies a wider window than sparse
 point measurements; a method whose footprint is essentially a point argues for a
-small radius. Set it large enough that the nearest-point search rarely comes up
+small radius. Set it large enough that the window rarely comes up
 empty in areas you consider covered, but not so large that a measurement is
 allowed to speak for ground it never sampled. (The correlation *range*, choice 3,
 governs how fast certainty then decays with distance; `search_radius` only bounds
@@ -99,32 +102,56 @@ information"* under choice 7 for why a grid full of both is normal.
 **Danish illustration [methods citation].** PACES `search_radius = 1`; reflection
 seismic `search_radius = 8`; the TEM methods and the borehole logs use `6`.
 
-## Choice 2 — Combining coincident points (the reducer)
+## Choice 2 — Which data point informs a cell (selection)
 
-**Question.** When several data points are the nearest to a cell, or tie at exactly
-the minimum distance, how do you reduce their per-layer attribute values to the
-single value the cell will use — average them, take the most conservative, take
-the first?
+**Question.** Several data points can lie in a cell's window. Which one decides
+the cell's variance for a given layer boundary?
 
-**Parameter.** `ThemeSpec.reducers` — a mapping from each attribute name to one of
-`"mean"`, `"min"`, `"max"`, or `"first"`. `"first"` is special: it takes the value
-from the first point (lowest index) whose *window* contains the cell, not the
-nearest — used when an attribute is a categorical label rather than a measurement.
+**Parameter.** `ThemeSpec.selection`, `"min_variance"` (default) or `"nearest"`;
+`selection:` in a YAML spec, or under `spec_options:` in a manifest for a
+built-in spec ([`theme_format.md` §3.3](theme_format.md#33-spec_options-overriding-a-built-in-spec)).
 
-**Reasoning for your setting.** Choose per attribute according to what the tie
-*means*. Averaging suits a continuous measurement with symmetric noise. A
-conservative `min`/`max` suits an attribute where the safe estimate is the
-smallest/largest — e.g. taking the *thinnest* reported layer where a thin layer
-means less certainty. `"first"` suits a per-acquisition label (an instrument or
-survey type) where averaging is meaningless. If your points never coincide, the
-reducer rarely bites — but set it deliberately, because dense data will exercise
-it.
+- **`"min_variance"`** — the method of Madsen et al. (2026), Appendix A, Eq. 13:
+  each cell takes "the lowest uncertainty from the contributing data points".
+  For every layer, every point in the window that **reaches the layer** is
+  evaluated with its own attributes: its own `var0` (choice 6), its own plateau
+  half-width (choice 5) and the cell's correlation range (choice 3). The cell
+  keeps the lowest variance. A point reaches a layer when the depth criterion
+  (choice 7) does not exclude it, its boundary depth is known (a `NaN` depth
+  means the point does not reach the layer), and the layer is active (choice 8).
+- **`"nearest"`** — the method of the MATLAB code: the nearest point in the
+  window is chosen once for all layers, and the depth criterion is applied to
+  it afterwards. Where the nearest point does not reach a layer, the cell gets
+  no information from this theme even if a point farther away does reach it.
+  The validation harness uses this setting to reproduce the MATLAB grids.
 
-**Danish illustration [methods citation].** Interpreted depth is always reduced by
-`mean`. Layer thickness is reduced by `min` for SkyTEM, `mean` for many-layer
-and towed TEM, and `max` for reflection seismic. The logs reduce their reach
-(`doi`) by `min`, so the shallowest of tied logs decides. MEP's acquisition type
-uses `first`.
+**Reasoning for your setting.** Use `"min_variance"`. Two consequences are worth
+knowing. A farther point can win over a nearer one when it is more precise —
+a thinner inversion layer, a shallower boundary, a wider plateau — so a cell is
+always informed by the best evidence in reach, not by the closest. And a point
+that cannot see a boundary no longer hides one that can: under `"nearest"`, a
+short borehole log or a shallow sounding next to a deeper one blanks the cells
+around it for every boundary below its reach.
+
+**Reducers (only with `"nearest"`).** Under `"nearest"`, several points can sit
+at exactly the minimum distance, and their attributes must be reduced to one
+value per cell: `ThemeSpec.reducers` maps each attribute to `"mean"`, `"min"`,
+`"max"` or `"first"`. `"first"` takes the value from the first point (lowest
+index) whose *window* contains the cell — used for a categorical label. Under
+`"min_variance"` every point is evaluated with its own values, so reducers are
+not used: a YAML spec then lists its attributes (`attributes: [depth, doi]`),
+and a YAML spec that gives reducers anyway loads with a warning that they are
+ignored.
+
+**Danish illustration [methods citation].** GeoSigma uses `"min_variance"` for
+all the Danish themes. The MATLAB reductions survive for `"nearest"`:
+interpreted depth by `mean`, layer thickness by `min` for SkyTEM, `mean` for
+many-layer and towed TEM and `max` for reflection seismic, the logs' reach by
+`min`, and MEP's acquisition type by `first`. On the Jylland model the change
+from `"nearest"` to `"min_variance"` lowers the standard deviation in a few
+million cell-layers by typically a few decimetres, and gives information to
+cells the nearest point used to blank; see
+[`deviations_from_matlab.md`](deviations_from_matlab.md#point-selection-the-lowest-variance-reaching-point).
 
 ## Choice 3 — Correlation range vs geological complexity (and a deep-layer regime)
 
@@ -191,7 +218,7 @@ registry. A kernel maps `(dist, range_, width, sill)` to a certainty value; the
 spec stores only the name so it stays serialisable to and from YAML.
 
 A *certainty function* (kernel) is the decay model: given the distance from a cell
-to its nearest contributing point, the effective correlation range, the plateau
+to a contributing data point, the effective correlation range, the plateau
 half-width (choice 5), and the plateau certainty `sill = 1/var0` (choice 6), it
 returns the certainty at that cell. GeoSigma ships these named kernels:
 
@@ -240,7 +267,7 @@ A kernel must declare exactly these four positional parameters, in order:
 
 | argument | meaning |
 |----------|---------|
-| `dist`   | distance from the grid cell to its nearest contributing data point |
+| `dist`   | distance from the grid cell to a contributing data point |
 | `range_` | effective correlation range (the decay length; from choice 3) |
 | `width`  | plateau half-width — inside it the kernel does not decay (choice 5) |
 | `sill`   | certainty at the plateau, `1 / var0` (choice 6) |
@@ -263,9 +290,10 @@ legacy `ILM_sep2023` for those themes.
 **Question.** Out to what distance is the source's certainty at full strength
 before it begins to decay — and does that distance grow with the boundary's depth?
 
-**Parameter.** `ThemeSpec.kernel_fn` — a callable on the reduced attribute grids
-returning the plateau half-width `width` (the `width` argument the kernel receives).
-It may return a constant or a value that varies per cell.
+**Parameter.** `ThemeSpec.kernel_fn` — a callable on the attributes (each
+point's own with `selection="min_variance"`, the reduced cell values with
+`"nearest"`; choice 2) returning the plateau half-width `width` (the `width` argument the kernel receives).
+It may return a constant or a value that varies per point (or cell).
 
 **Reasoning for your setting.** The plateau is the neighbourhood in which you treat
 the source as *directly* informative rather than extrapolated. A method that
@@ -303,8 +331,8 @@ widens with depth.
 interpreted depth — and does that uncertainty stay constant, or grow with depth,
 layer thickness, or acquisition mode?
 
-**Parameter.** `ThemeSpec.var0_fn` — a callable on the reduced attribute grids
-returning `var0` (the variance at the plateau; the kernel uses `sill = 1/var0`).
+**Parameter.** `ThemeSpec.var0_fn` — a callable on the attributes (as for
+choice 5) returning `var0` (the variance at the plateau; the kernel uses `sill = 1/var0`).
 This is the magnitude of the source's claimed uncertainty and, per the design
 invariant above, is where a method's relative importance is expressed.
 
@@ -343,14 +371,31 @@ MEP switches formula by acquisition type (Wenner-2D vs other).
 about a boundary — because the boundary lies deeper than the method reached, or
 shallower than it can resolve?
 
-**Parameter.** `ThemeSpec.mask_fn` — a callable returning a boolean grid of cells
-to set to the no-information sentinel (the deep/reach cutoff). The **shallow
-cutoff** is conceptually part of this same choice — the minimum depth below which
-the source is untrustworthy — but in the current code it is implemented as a
-sentinel *inside* `var0_fn` rather than in `mask_fn`. *(Implementation note: this
-split is historical; unifying the shallow floor into `mask_fn` is a v0.2.0
-polish, deferred to avoid numeric changes near release — see
-[`deferred_decisions.md`](deferred_decisions.md).)*
+**Parameter.** `ThemeSpec.mask_fn` (`mask:` in YAML), the theme's **depth
+criterion**: true where the source cannot see the boundary. With
+`selection="min_variance"` (choice 2) it is evaluated on each point's own
+attributes and decides which layers the point reaches; with `"nearest"` it is
+evaluated on the nearest point's (reduced) attributes and blanks the cell. The
+**shallow cutoff** is conceptually part of this same choice — the minimum depth
+below which the source is untrustworthy — but in the current code it is
+implemented as a sentinel *inside* `var0_fn` rather than in `mask_fn`.
+*(Implementation note: this split is historical; unifying the shallow floor into
+`mask_fn` is a v0.2.0 polish, deferred to avoid numeric changes near release —
+see [`deferred_decisions.md`](deferred_decisions.md).)*
+
+The depth criterion can take the reach from three places, and the spec decides
+which:
+
+- **a depth of investigation per data point**, the `doi` attribute
+  (`doi < depth`, or `depth > doi`);
+- **a fixed depth** for the whole method, written into the criterion (PACES:
+  `depth > 18`), when the data carry no usable `doi`;
+- **a fill rule** in a Python spec, for data points that lack `doi` (PACEP and
+  MEP; see choice 9).
+
+`doi` is therefore optional in the data format: a spec that does not read it
+needs none, and a spec that reads it says what happens to points without one
+(choice 9).
 
 **Reasoning for your setting.** Every source has a domain of validity. The **deep
 limit** is usually a depth-of-investigation or penetration: below it the signal no
@@ -365,7 +410,8 @@ propagates into the combination as if it were evidence.
 depth-of-investigation is shallower than the boundary (`doi < depth`); the logs
 mask boundaries deeper than the log's reach (`depth > doi`, with `doi` the log's
 maximum depth, one value per log; see
-[`theme_format.md` §2.4](theme_format.md#24-what-thick__l-means)); reflection seismic masks cells whose resolution code is below 100
+[`theme_format.md` §2.4](theme_format.md#24-what-thick__l-means)); PACES uses a
+fixed 18 m; reflection seismic masks cells whose resolution code is below 100
 (20 = not resolved). Shallow floors vary by method — e.g. SkyTEM
 excludes boundaries above 5 m, the resistivity log above 10 m.
 
@@ -452,41 +498,71 @@ produces). The four choices below are made here, not in the `ThemeSpec` — but 
 are scientific choices all the same, and should be recorded in the bundle's
 provenance notes.
 
-## Choice 9 — Filling missing depth-of-investigation (and other attribute gaps)
+## Choice 9 — Data points without a depth of investigation
 
-**Question.** When an observation does not report an attribute the theme needs —
-most commonly a sounding with no recorded depth-of-investigation — how do you
-estimate the missing value?
+**Question.** Some data points do not report the depth of investigation (`doi`)
+that the theme's depth criterion needs. Leave them out, stop, or estimate a
+value?
 
-**Parameter(s).** Two mechanisms, and *which one to use turns on whether the
-estimate depends on the observation's location*:
+Three principles govern the answer. GeoSigma never makes up a `doi`: a value is
+filled only when the theme's spec, or a function the user calls, says so, and
+then it tells the user. The user is never left with a choice made for them
+without knowing it. And the user never loses data without being told.
 
-- **Location-dependent → resolve it per-sounding, before windowing**, with
-  `geosigma.preprocess.doi.resolve_doi` (`horizon_top`, `horizon_thickness`,
-  `min_horizon_thickness`, `fallback_doi`, `fallback_when_empty`). Its estimate
-  uses a *conductive horizon* sampled at each sounding's own location, so it cannot
-  be deferred: once soundings are reduced to per-cell values, the per-sounding
-  horizon depth is gone.
-- **Location-independent → fill per-cell, after windowing**, in the spec's
-  `ThemeSpec.post_reduce_fn`. A constant or a global mean does not depend on where
-  a sounding sits, so it can (and should) be applied downstream, after the
-  nearest-point reduction.
+**Parameters.**
 
-**Reasoning for your setting.** First ask whether your fill depends on location. A
-physically-motivated estimate — e.g. capping the depth-of-investigation at a
-conductive layer that absorbs the signal — is location-dependent and belongs in the
-pre-window step. A blanket "missing → 15 m" or "missing → mean of what we have" is
-location-independent and belongs in `post_reduce_fn`. Putting a location-dependent
-fill downstream silently corrupts it; putting a constant fill upstream just makes
-extra work. If nothing is missing, you need neither.
+- `ThemeSpec.missing_doi` (`missing_doi:` in YAML, or under `spec_options:` in a
+  manifest), checked per data point before any point is selected, and only for
+  a spec that reads `doi`:
+  - `"omit"` (default) — leave those points out, with a `GeoSigmaWarning`
+    giving the theme, the number and the share of points.
+  - `"raise"` — stop with an error before anything is computed.
+  - `"fill"` — keep them and let the spec fill the `doi` with its
+    `post_reduce_fn`. Python specs only; the built-in PACEP and MEP specs use
+    it. The fill acts on each point (`selection="min_variance"`) or on the
+    reduced cell values (`selection="nearest"`, as in MATLAB).
 
-**Danish illustration [methods citation].** The airborne and few/many/towed TEM methods
-estimate a missing depth-of-investigation from the Palaeogene conductive clay,
-capping it at the clay top where the clay is at least ~10 m thick and otherwise
-falling back to the mean recorded depth-of-investigation (150 m if none is
-recorded) — all per-sounding, before windowing. PACEP instead fills a missing value
-with a constant 15 m, and MEP with the mean of its recorded values — both per-cell,
-after windowing.
+  A point counts as missing when it lacks `doi` in any layer.
+- `ThemeSpec.max_missing_doi_fraction` (default `0.5`) — a guard against
+  silent data loss. When a larger share of the points lacks `doi`, or the `doi`
+  column is absent or empty, `"omit"` stops with an error instead: the column
+  may be missing or named differently, or the method may need a fixed depth in
+  its criterion instead (choice 7). Raise the threshold (up to `1.0`) when the
+  loss is intended, e.g. `dataclasses.replace(spec, max_missing_doi_fraction=1.0)`
+  or `max_missing_doi_fraction: 1.0` in YAML.
+- `geosigma.preprocess.doi.resolve_doi` — estimates a missing `doi` per
+  sounding, before the theme is built, from a *conductive horizon* sampled at
+  each sounding's location: capped at the horizon's top where the horizon is
+  thick (`min_horizon_thickness`), otherwise a regional fallback (the mean of
+  the reported values, or `fallback_doi`; `fallback_when_empty` when nothing is
+  reported). It is the rule of the Danish MATLAB code. Nothing in the library
+  calls it for you: calling it is the user's choice, and the alternative to
+  letting the theme omit those points.
+
+**Messages, and how to silence them.** When a spec or a helper makes a choice
+for you, GeoSigma sends a `ChoiceWarning` (a subclass of `GeoSigmaWarning`):
+PACEP or MEP filling a missing `doi` (with the value used); a spec that does
+not read `doi` while the data carry values (they are ignored, and the message
+names the depth criterion used instead); and `resolve_doi` (how many values it
+estimated, how many stay `NaN`, and the fallback). Silence just these with
+`warnings.filterwarnings("ignore", category=ChoiceWarning)`; the warnings
+about omitted data are plain `GeoSigmaWarning`s and stay on.
+
+**Reasoning for your setting.** A filled `doi` is an interpretation, not a
+measurement. If your source records `doi` for nearly all points, `"omit"` is the
+honest default. If many points lack it, decide whether a physically motivated
+estimate exists for your setting (call `resolve_doi`, or your own rule, in the
+adapter, and record it in the bundle's provenance notes), whether the method
+has a fixed reach (write it into the depth criterion), or whether the data
+should be fixed at the source.
+
+**Danish illustration [methods citation].** The airborne and few/many/towed TEM
+converters call `resolve_doi` with the Palaeogene conductive clay as the horizon
+(capped at the clay top where it is at least 10 m thick, otherwise the mean
+recorded `doi`, or 150 m if none is recorded). PACEP fills a missing `doi` with
+15 m and MEP with the mean of its recorded values, an interpretation inherited
+from the Danish national model. PACES has no usable `doi` and uses a fixed
+18 m.
 
 ## Choice 10 — Temporal currency filter
 
@@ -771,7 +847,7 @@ def acme_refraction_jan2026(dist, range_, width, sill):
 
 register_certainty_function("ACME_refraction_jan2026", acme_refraction_jan2026)
 
-# --- Choices 3, 5, 6, 7 as closures on the reduced attribute grids ---------
+# --- Choices 5, 6, 7 as closures on the attributes (each point's own) ------
 def var0(attrs):                       # Choice 6: uncertainty grows with depth
     depth = attrs["depth"]
     v = (0.5 * np.maximum(2.0, 0.20 * depth)) ** 2
@@ -792,7 +868,8 @@ spec = ThemeSpec(
     ],                                 #   (index 0 unused; class 1 = 700 m)
     cert_fun_name="ACME_refraction_jan2026",   # Choice 4
     attributes=("depth", "spread_reach"),
-    reducers={"depth": "mean", "spread_reach": "mean"},   # Choice 2
+    reducers={},                       # Choice 2: selection="min_variance"
+                                       #   (the default) uses no reducers
     var0_fn=var0,                      # Choice 6
     kernel_fn=width,                   # Choice 5
     mask_fn=reach_mask,                # Choice 7 (deep reach)
@@ -875,8 +952,12 @@ the three-file format specified in [`theme_format.md`](theme_format.md):
 
 - **Choice 9 (attribute gaps).** `spread_reach` is measured for every sounding, so
   nothing needs filling. Were some missing and estimable from a known signal-limiting
-  horizon, we would call `resolve_doi` before windowing; a blanket constant fill
-  would instead go in the spec's `post_reduce_fn`.
+  horizon, we would call `resolve_doi` in the adapter; a blanket constant fill
+  would instead go in the spec's `post_reduce_fn` with `missing_doi="fill"`.
+  Note that the `missing_doi` rule applies to the attribute named `doi`: a
+  `NaN` in `spread_reach` makes the depth criterion false, so the sounding
+  would count as reaching every boundary. Call the reach attribute `doi` to
+  have such soundings left out (and reported) automatically.
 - **Choice 10 (currency).** Keep soundings whose `campaign_year` does not exceed the
   model year.
 - **Choice 11 (dedup).** Where re-shot lines coincide, keep the last occurrence at

@@ -47,6 +47,12 @@ from geosigma.themes import themes as theme_specs
 from tests.golden import assert_matches_golden
 
 
+def _nearest(spec):
+    """``spec`` with the MATLAB point selection (the window_fn seam, the tie
+    reducers and the per-cell post_reduce_fn act only there)."""
+    return dataclasses.replace(spec, selection="nearest")
+
+
 @pytest.fixture
 def restore_cert_registry():
     """Snapshot and restore the certainty-function registry around a test, so
@@ -456,7 +462,7 @@ def test_tie_reduction_is_exercised():
 def test_build_theme_identical_under_both_windowings(spec_factory):
     """Full theme pipeline gives the same grid with vectorised vs naive windowing."""
     grid_x, grid_y, xs, ys, attributes, _, complexity, n_layers = _synthetic_case()
-    spec = spec_factory()
+    spec = _nearest(spec_factory())
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
 
     fast = build_theme(data, spec, grid_x, grid_y, n_layers)
@@ -599,7 +605,7 @@ def test_mep_var0_depends_on_acquisition_type():
 def test_mep_build_theme_identical_under_both_windowings():
     grid_x, grid_y, xs, ys, attributes, n_layers = _first_reducer_case()
     complexity = np.full((grid_y.size, grid_x.size), 2.0)
-    spec = theme_specs.mep_spec(n_prereq=1, doi_fill=50.0)
+    spec = _nearest(theme_specs.mep_spec(n_prereq=1, doi_fill=50.0))
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     fast = build_theme(data, spec, grid_x, grid_y, n_layers)
     ref = build_theme(
@@ -619,7 +625,7 @@ def test_pacep_doi_fill_after_reduction():
         "doi": np.array([np.nan]),  # missing -> filled with 15 after reduction
     }
     complexity = np.full((3, 3), 2.0)
-    spec = theme_specs.pacep_spec(n_prereq=1)
+    spec = _nearest(theme_specs.pacep_spec(n_prereq=1))
     data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=complexity)
     grid = build_theme(data, spec, grid_x, grid_y, 1)
     # doi filled to 15 > depth 10 -> the central cell is NOT masked (informative).
@@ -669,11 +675,43 @@ def test_log_specs_mask_boundaries_below_log_reach(factory):
     grid = build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
     assert np.all(grid[:, :, 1] == NODATA_VARIANCE)
     assert np.all(grid[:, :, [0, 2]] < NODATA_VARIANCE)
-    # A missing reach (NaN) masks nothing, and build_theme warns about it.
+    # A log without a reach (NaN) is not used: with the default threshold the
+    # only log's loss stops the run; with the threshold raised it is omitted.
     data.attributes["doi"] = np.array([np.nan])
-    with pytest.warns(GeoSigmaWarning, match="have no doi"):
-        grid = build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
-    assert np.all(grid < NODATA_VARIANCE)
+    with pytest.raises(ValueError, match="max_missing_doi_fraction"):
+        build_theme(data, factory(n_prereq=3), grid_x, grid_y, 3)
+    spec = dataclasses.replace(factory(n_prereq=3), max_missing_doi_fraction=1.0)
+    with pytest.warns(GeoSigmaWarning, match="omitted"):
+        grid = build_theme(data, spec, grid_x, grid_y, 3)
+    assert np.all(grid == NODATA_VARIANCE)
+
+
+@pytest.mark.parametrize(
+    "factory, threshold",
+    [
+        (theme_specs.skytem_spec, 5.0),
+        (theme_specs.fewtem_spec, 10.0),
+        (theme_specs.manytem_spec, 7.0),
+        (theme_specs.ttem_spec, 2.0),
+        (theme_specs.gammalog_spec, 3.0),
+        (theme_specs.reslog_spec, 10.0),
+    ],
+)
+def test_shallow_boundaries_are_masked(factory, threshold):
+    """A boundary shallower than the theme's threshold is masked (NODATA), not
+    given MATLAB's placeholder var0; one at the threshold is informed."""
+    grid_x = np.arange(5) * 100.0
+    grid_y = np.arange(5) * 100.0
+    xs, ys = np.array([200.0]), np.array([200.0])
+    attributes = {
+        "depth": np.array([[threshold - 0.5, threshold]]),
+        "thick": np.array([[5.0, 5.0]]),
+        "doi": np.array([100.0]),
+    }
+    data = ThemeData(xs=xs, ys=ys, attributes=attributes, complexity=None)
+    grid = build_theme(data, factory(n_prereq=2), grid_x, grid_y, 2)
+    assert np.all(grid[:, :, 0] == NODATA_VARIANCE)
+    assert grid[2, 2, 1] < 1000.0
 
 
 @pytest.mark.parametrize(

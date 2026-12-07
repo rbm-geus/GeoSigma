@@ -52,6 +52,7 @@ def _write_theme(
     x_column="x",
     y_column="y",
     spec_params=None,
+    spec_options=None,
     drop_key=None,
     csv_overrides=None,
     depth_cols=("depth__L01", "depth__L02", "depth__L03"),
@@ -89,6 +90,8 @@ def _write_theme(
     }
     if spec_params is not None:
         man["spec_params"] = spec_params
+    if spec_options is not None:
+        man["spec_options"] = spec_options
     if drop_key is not None:
         man.pop(drop_key)
 
@@ -548,3 +551,60 @@ def test_resolve_mep_doi_fill_from_spec_params():
 def test_resolve_bad_spec_params_raises():
     with pytest.raises(ValueError, match="rejected spec_params"):
         resolve_theme_spec("paces", n_prereq=2, spec_params={"nope": 1})
+
+
+# --------------------------------------------------------------------------- #
+# spec_options: fields of the built-in spec a manifest overrides
+# --------------------------------------------------------------------------- #
+
+
+def test_manifest_spec_options_reach_the_spec(tmp_path):
+    import dataclasses
+
+    from geosigma.themes import themes as theme_specs
+    from geosigma.themes.data_io import resolve_theme_spec
+
+    opts = {
+        "selection": "nearest",
+        "missing_doi": "raise",
+        "max_missing_doi_fraction": 0.2,
+    }
+    man = _write_theme(tmp_path, complexity="none", spec="fewtem", spec_options=opts)
+    loaded = load_theme_data(man)
+    assert loaded.spec_options == opts
+    spec = resolve_theme_spec(
+        loaded.spec_name, 2, loaded.spec_params, loaded.spec_options
+    )
+    py = dataclasses.replace(theme_specs.fewtem_spec(2), **opts)
+    for f in ("selection", "missing_doi", "max_missing_doi_fraction"):
+        assert getattr(spec, f) == getattr(py, f)
+
+
+def test_manifest_without_spec_options_keeps_the_builtin(tmp_path):
+    from geosigma.themes.data_io import resolve_theme_spec
+
+    loaded = load_theme_data(_write_theme(tmp_path, complexity="none", spec="fewtem"))
+    assert loaded.spec_options == {}
+    spec = resolve_theme_spec(
+        loaded.spec_name, 2, loaded.spec_params, loaded.spec_options
+    )
+    assert (spec.selection, spec.missing_doi) == ("min_variance", "omit")
+
+
+@pytest.mark.parametrize(
+    "opts, match",
+    [({"reducers": {}}, "unknown spec_options"), ("nearest", "must be a mapping")],
+)
+def test_manifest_spec_options_are_validated(tmp_path, opts, match):
+    man = _write_theme(tmp_path, complexity="none", spec="fewtem", spec_options=opts)
+    with pytest.raises(ValueError, match=match):
+        load_theme_data(man)
+
+
+def test_manifest_fill_needs_a_spec_that_can_fill(tmp_path):
+    from geosigma.themes.data_io import resolve_theme_spec
+
+    with pytest.raises(ValueError, match="needs a post_reduce_fn"):
+        resolve_theme_spec("fewtem", 2, None, {"missing_doi": "fill"})
+    spec = resolve_theme_spec("pacep", 2, None, {"missing_doi": "omit"})
+    assert spec.missing_doi == "omit"

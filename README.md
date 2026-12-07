@@ -44,7 +44,7 @@ The built-in themes were run on the same input data as the original MATLAB imple
 | PACES | Pulled-array continuous electrical sounding | ✅ Bit-exact on Funen (whole region grid, max \|Δ\| 8.9e-16) with the certainty function of that run, the legacy `ILM_sep2023`, and on Funen-MST with both the legacy `RBM_oct2023` and `ILM_oct2023` (max \|Δ\| 1.8e-15). `paces_spec` uses `FRAFA_apr2023`, the function of the Jutland run; there, no PACES reference grid exists. |
 | **Combine + floor** | All themes → final variance map | ✅ Matches to machine precision (median relative difference 0) wherever the reference is current. The remaining 2.3 % of cells come from the cached PACES and REFSEIS references. |
 
-"Bit-exact" means agreement to floating-point round-off (max absolute difference ≤ 1e-10 m²). The comparisons use the certainty kernels of the MATLAB run, including the legacy `ILM_sep2023` and `RBM_oct2023`. The Danish specs use the recommended `kernel_with_point_tail` instead, so their default output deliberately differs from the MATLAB grids (see [`docs/deviations_from_matlab.md`](docs/deviations_from_matlab.md)). Closing the open rows needs a fresh MATLAB reference run on current data. The geostatistical primitives that v1.0.0 builds on are covered by unit tests.
+"Bit-exact" means agreement to floating-point round-off (max absolute difference ≤ 1e-10 m²). The comparisons use the certainty kernels of the MATLAB run, including the legacy `ILM_sep2023` and `RBM_oct2023`, and MATLAB's point selection (`selection="nearest"`: the nearest point for all layers, then the depth mask). The Danish specs use the recommended `kernel_with_point_tail` instead, and by default each cell takes the lowest-variance data point that reaches the layer (`selection="min_variance"`, the method of Madsen et al. 2026), so their default output deliberately differs from the MATLAB grids (see [`docs/deviations_from_matlab.md`](docs/deviations_from_matlab.md)). Closing the open rows needs a fresh MATLAB reference run on current data. The geostatistical primitives that v1.0.0 builds on are covered by unit tests.
 
 ### The simulation (v1.0.0) and MATLAB
 
@@ -118,11 +118,15 @@ The range/sill tests are skipped unless the `nn` extra is installed.
 The `examples/` directory contains standalone v0.1.0 scripts. They locate their
 data relative to the script file, so they run from any working directory.
 
-- `demo_variance_map.py`: **start here.** Runs the variance-map tool end to end: two synthetic information sources on the sample model, plus the model theme (the background variance) → per-layer themes → combined, floored variance map → GeoTIFFs in `examples/output/demo_variance_map/`. Each layer is written twice: `variance_NN.tif` is the handoff file for kriging, and `std_NN.tif` holds the standard deviation in metres for viewing in QGIS/ArcGIS. The data points are synthetic and the theme specs are illustrative, not a calibrated uncertainty model.
+- `demo_variance_map.py`: **start here.** Runs the variance-map tool end to end on a fully synthetic example (a hydrostratigraphic model and two information sources), plus the model theme (the background variance) → per-layer themes → combined, floored variance map → GeoTIFFs in `examples/output/demo_variance_map/`. Each layer is written twice: `variance_NN.tif` is the handoff file for kriging, and `std_NN.tif` holds the standard deviation in metres for viewing in QGIS/ArcGIS.
 
   **Expected output**
 
   ![Expected output of demo_variance_map.py: data locations, per-source themes, the model theme, and the combined variance for four layers](docs/images/demo_variance_map.png)
+
+  The values are illustrative, not a calibrated uncertainty model.
+
+  The borehole circles look larger in the south than in the north. That is contrast only: at the same distance from a borehole the combined variance in the north, where droneTEM adds information, is lower than or equal to that in the south. The circles stand out farther in the south because the background there is the model theme alone, which is higher.
 
 - [`bjerringbro/`](examples/bjerringbro/README.md): **an example with real data.** Variance maps for a 15-layer model of a 10 × 10 km area at Bjerringbro in central Jutland, built from GERDA geophysics (SkyTEM, ground TEM and PACES soundings), Jupiter boreholes (both from GEUS) and the national geological complexity map. The example README lists the data sources and their terms, how the inputs were prepared, and the limitations. The example was prepared by Mathias Busk Nielsen. Run it with `python examples/bjerringbro/geosigma_dk_workflow.py`.
 
@@ -149,7 +153,7 @@ Example data (sample Jutland and Funen hydrostratigraphic models) is included in
 ## Documentation
 
 - [`docs/theme_format.md`](docs/theme_format.md) — the ThemeData three-file format: the portable, model-agnostic bundle (points CSV, manifest, optional complexity grid) in which a theme's input data are supplied and archived.
-- [`docs/deviations_from_matlab.md`](docs/deviations_from_matlab.md) — where the simulation (v1.0.0) deliberately departs from the MATLAB implementation, and how to reproduce MATLAB's behaviour where that is possible.
+- [`docs/deviations_from_matlab.md`](docs/deviations_from_matlab.md) — where the variance maps (v0.1.0) and the simulation (v1.0.0) deliberately depart from the MATLAB implementation, and how to reproduce MATLAB's behaviour where that is possible.
 - [`docs/bring_your_own_data.md`](docs/bring_your_own_data.md) — the scientific-choices guide: the thirteen modelling decisions behind a theme and its combination (including the model's background variance), how to reason about each for your own region and data, and a complete worked example.
 
 ## Background

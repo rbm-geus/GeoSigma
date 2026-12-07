@@ -38,6 +38,24 @@ fires (see ``docs/deviations_from_matlab.md``). To reproduce the MATLAB grids,
 use ``attributes=("depth", "thick")``, ``reducers={"depth": "mean", "thick":
 "min"}`` and ``mask_fn=lambda a: a["thick"] < a["depth"]``.
 
+**Point selection.** The third deliberate change: each cell takes, per layer,
+the lowest-variance point among those in its window that reach the layer
+(``selection="min_variance"``, the default; Madsen et al. 2026, Eq. 13). The
+MATLAB themes take the nearest point once for all layers and mask afterwards.
+The ``reducers`` on these specs are MATLAB's tie reductions and act only with
+``selection="nearest"``, which reproduces the MATLAB grids.
+
+**Shallow boundaries are masked.** The fourth deliberate change: the MATLAB
+TEM and log themes gave a boundary shallower than a fixed depth a placeholder
+``var0`` (``10000`` or ``100000``) to mean "the method cannot see this
+boundary". Here that is what it is, a depth criterion in the mask: SkyTEM
+``depth < 5``, fewTEM ``depth < 10``, manyTEM ``depth < 7``, tTEM ``depth < 2``,
+GAMMALOG ``depth < 3`` and RESLOG ``depth < 10``. Such a point no longer
+informs the boundary, so with ``selection="min_variance"`` it can neither win
+a cell with a near-useless variance nor stand in for a deeper-reaching point.
+To reproduce the MATLAB grids, put the placeholder back in ``var0`` and drop
+the depth term from the mask (see ``docs/deviations_from_matlab.md``).
+
 **Borehole logs are point measurements.** A gamma or resistivity log is a
 geophysical measurement made with an instrument in the borehole, so the logs
 go through the same engine, kernel and range model as the other geophysical
@@ -75,6 +93,12 @@ _COMP2RANGE_PREQ_TTEM = [100, 100, 100, 100, 100]
 # ``rangemap(:,:,Npreq:end) = ...`` indexes a singleton dimension) and the
 # graded table applies in every layer; GeoSigma does not reproduce that (see
 # docs/deviations_from_matlab.md).
+
+
+def _described(fn, expr):
+    """Attach the formula as text (``fn.expr``) for messages about the spec."""
+    fn.expr = expr
+    return fn
 
 
 def _two_regime(n_prereq, base_table, preq_table):
@@ -123,7 +147,7 @@ def paces_spec(n_prereq: int) -> ThemeSpec:
         # var0 = (0.5 * max(2, 0.25*depth))^2 ; kernel = 75 ; DOI fixed at 18.
         var0_fn=lambda a: (0.5 * np.fmax(2.0, 0.25 * a["depth"])) ** 2,
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
-        mask_fn=lambda a: 18.0 < a["depth"],
+        mask_fn=_described(lambda a: 18.0 < a["depth"], "18 < depth"),
     )
 
 
@@ -135,9 +159,11 @@ def pacep_spec(
     Like PACES, ``get_PACEP_theme.m`` takes the run's ``cert_fun_choice``
     (defaulting to ``FRAFA_apr2023``); the Jylland reference run used the legacy
     ``ILM_sep2023``. The default here is ``kernel_with_point_tail`` (see the
-    module docstring). ``var0 = (0.5*max(5, 0.5*depth))^2`` and missing DOI is filled
-    **per-cell after reduction** with a constant 15 (see ``post_reduce_fn``),
-    then cells whose boundary lies below the DOI are masked.
+    module docstring). ``var0 = (0.5*max(5, 0.5*depth))^2`` and a missing DOI
+    is filled with a constant 15 m (``post_reduce_fn``; per point, or per cell
+    after the window pass with ``selection="nearest"`` as in MATLAB); then the
+    boundary must lie above the DOI. The spec therefore has
+    ``missing_doi="fill"``: points without DOI are kept.
     """
     return ThemeSpec(
         name="PACEP",
@@ -150,11 +176,17 @@ def pacep_spec(
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_pacep_post_reduce,
+        missing_doi="fill",
+        missing_doi_fill=(
+            "15 m, an interpretation inherited from the Danish national "
+            "model (get_PACEP_theme.m)"
+        ),
     )
 
 
 def _pacep_post_reduce(a):
-    # MATLAB: local_doi(isnan(local_doi)) = 15  (per-cell, after the window pass).
+    # MATLAB: local_doi(isnan(local_doi)) = 15 (per cell, after the window pass;
+    # here per point with selection="min_variance").
     a["doi"] = np.where(np.isnan(a["doi"]), 15.0, a["doi"])
     return a
 
@@ -169,12 +201,16 @@ def mep_spec(
     * **Acquisition-type-dependent ``var0``.** Each data point is classified
       ``wenner_2d`` (datasubtype starting ``"wen"``) or not. ``var0`` uses
       ``0.5*max(2.4, 0.25*depth)`` for wenner-2D points and
-      ``0.5*max(1.25, 0.15*depth)`` otherwise. The type is selected by the
-      ``first`` reducer — the first data point in each cell's window, **not** the
-      nearest — exactly as the MATLAB ``local_MEP_type = Type(filt)(1)``.
-    * **DOI fill.** Missing DOI is filled per-cell after reduction with
-      ``doi_fill`` — the mean of the source's non-NaN ``doilower`` values, which
-      the adapter computes from the (filtered) point set and passes in.
+      ``0.5*max(1.25, 0.15*depth)`` otherwise. With
+      ``selection="min_variance"`` each point uses its own type. With
+      ``"nearest"`` the type is selected by the ``first`` reducer — the first
+      data point in each cell's window, **not** the nearest — exactly as the
+      MATLAB ``local_MEP_type = Type(filt)(1)``.
+    * **DOI fill.** A missing DOI is filled with ``doi_fill`` — the mean of the
+      source's non-NaN ``doilower`` values, which the adapter computes from the
+      (filtered) point set and passes in (per point, or per cell after the
+      window pass with ``selection="nearest"``). The spec therefore has
+      ``missing_doi="fill"``: points without DOI are kept.
 
     Like PACES/PACEP, the MATLAB default ``cert_fun_choice`` is ``FRAFA_apr2023``
     but the Jylland reference run used the legacy ``ILM_sep2023``. The default
@@ -191,6 +227,12 @@ def mep_spec(
         kernel_fn=lambda a: np.full_like(a["depth"], 75.0),
         mask_fn=lambda a: a["doi"] < a["depth"],
         post_reduce_fn=_make_mep_post_reduce(doi_fill),
+        missing_doi="fill",
+        missing_doi_fill=(
+            f"the mean doi of the theme's points ({doi_fill:.4g} m), an "
+            "interpretation inherited from the Danish national model "
+            "(get_MEP_theme.m)"
+        ),
     )
 
 
@@ -220,8 +262,9 @@ def gammalog_spec(n_prereq: int) -> ThemeSpec:
     A log is a point measurement: plateau half-width 0, so the certainty decays
     as a pure Gaussian from the log. ``doi`` is the log's reach: the maximum
     depth below terrain the log covers, one value per log. A boundary deeper
-    than the log (``depth > doi``) gets no information from it. Where several
-    logs tie at the nearest distance, the shallowest reach is used (``min``).
+    than the log (``depth > doi``) gets no information from it. With
+    ``selection="nearest"``, where several logs tie at the nearest distance,
+    the shallowest reach is used (``min``).
     """
     return ThemeSpec(
         name="GAMMALOG",
@@ -232,7 +275,7 @@ def gammalog_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "min"},
         var0_fn=_gammalog_var0,
         kernel_fn=_no_plateau,
-        mask_fn=_below_log_reach,
+        mask_fn=_described(_gammalog_mask, "depth > doi | depth < 3"),
     )
 
 
@@ -249,11 +292,14 @@ def _below_log_reach(a):
     return a["depth"] > a["doi"]
 
 
+def _gammalog_mask(a):
+    """Beyond the log's reach, or shallower than 3 m (MATLAB: var0 100000)."""
+    return _below_log_reach(a) | (a["depth"] < 3.0)
+
+
 def _gammalog_var0(a):
-    # var0 = (0.5*3)^2 = 2.25 everywhere; sentinel 100000 where depth < 3.
-    var0 = (0.5 * 3.0 + a["depth"] * 0.0) ** 2
-    var0[a["depth"] < 3.0] = 100000.0
-    return var0
+    # var0 = (0.5*3)^2 = 2.25 everywhere (depth < 3 is masked).
+    return (0.5 * 3.0 + a["depth"] * 0.0) ** 2
 
 
 def reslog_spec(n_prereq: int) -> ThemeSpec:
@@ -262,8 +308,9 @@ def reslog_spec(n_prereq: int) -> ThemeSpec:
     A log is a point measurement: plateau half-width 0, so the certainty decays
     as a pure Gaussian from the log. ``doi`` is the log's reach: the maximum
     depth below terrain the log covers, one value per log. A boundary deeper
-    than the log (``depth > doi``) gets no information from it. Where several
-    logs tie at the nearest distance, the shallowest reach is used (``min``).
+    than the log (``depth > doi``) gets no information from it. With
+    ``selection="nearest"``, where several logs tie at the nearest distance,
+    the shallowest reach is used (``min``).
     """
     return ThemeSpec(
         name="RESLOG",
@@ -274,15 +321,18 @@ def reslog_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "min"},
         var0_fn=_reslog_var0,
         kernel_fn=_no_plateau,
-        mask_fn=_below_log_reach,
+        mask_fn=_described(_reslog_mask, "depth > doi | depth < 10"),
     )
 
 
+def _reslog_mask(a):
+    """Beyond the log's reach, or shallower than 10 m (MATLAB: var0 100000)."""
+    return _below_log_reach(a) | (a["depth"] < 10.0)
+
+
 def _reslog_var0(a):
-    # var0 = 0.25 + (0.5*0.09*depth)^2 ; sentinel 100000 where depth < 10.
-    var0 = 0.25 + (0.5 * 0.09 * a["depth"]) ** 2
-    var0[a["depth"] < 10.0] = 100000.0
-    return var0
+    # var0 = 0.25 + (0.5*0.09*depth)^2 (depth < 10 is masked).
+    return 0.25 + (0.5 * 0.09 * a["depth"]) ** 2
 
 
 def refseis_spec(n_prereq: int, active_layers) -> ThemeSpec:
@@ -302,7 +352,7 @@ def refseis_spec(n_prereq: int, active_layers) -> ThemeSpec:
         # var0 = (0.5*15)^2 = 56.25 constant ; kernel = 1 ; mask thin layers.
         var0_fn=lambda a: np.full_like(a["thick"], (0.5 * 15.0) ** 2),
         kernel_fn=lambda a: np.full_like(a["thick"], 1.0),
-        mask_fn=lambda a: a["thick"] < 100.0,
+        mask_fn=_described(lambda a: a["thick"] < 100.0, "thick < 100"),
         active_layers=active_layers,
     )
 
@@ -316,9 +366,9 @@ def skytem_spec(
     ``get_SkyTEM_theme.m`` takes the run's ``cert_fun_choice`` (defaulting to
     ``FRAFA_apr2023``); the Jylland reference run used the legacy
     ``ILM_sep2023``, and the default here is ``kernel_with_point_tail`` (see the
-    module docstring). ``var0`` is driven by the **minimum** model thickness over
-    the nearest-point ties (not the mean), and the plateau half-width is
-    ``max(2*depth, 75)``.
+    module docstring). ``var0`` is driven by the inversion-layer thickness (with
+    ``selection="nearest"``: the **minimum** over the nearest-point ties, not the
+    mean), and the plateau half-width is ``max(2*depth, 75)``.
     """
     return ThemeSpec(
         name="SkyTEM",
@@ -329,15 +379,16 @@ def skytem_spec(
         reducers={"depth": "mean", "thick": "min", "doi": "mean"},
         var0_fn=_skytem_var0,
         kernel_fn=lambda a: np.fmax(2.0 * a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 5.0),
+            "doi < depth | depth < 5",
+        ),
     )
 
 
 def _skytem_var0(a):
-    # var0 = (0.5*1.2*thick_min)^2 ; sentinel 100000 where depth < 5.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 5.0] = 100000.0
-    return var0
+    # var0 = (0.5*1.2*thick_min)^2 (depth < 5 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 def fewtem_spec(n_prereq: int) -> ThemeSpec:
@@ -351,15 +402,16 @@ def fewtem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "doi": "mean"},
         var0_fn=_fewtem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 10.0),
+            "doi < depth | depth < 10",
+        ),
     )
 
 
 def _fewtem_var0(a):
-    # var0 = (max(1.2, 0.5*0.15*depth) + 2)^2 ; sentinel 10000 where depth < 10.
-    var0 = (np.fmax(1.2, 0.5 * 0.15 * a["depth"]) + 2.0) ** 2
-    var0[a["depth"] < 10.0] = 10000.0
-    return var0
+    # var0 = (max(1.2, 0.5*0.15*depth) + 2)^2 (depth < 10 is masked).
+    return (np.fmax(1.2, 0.5 * 0.15 * a["depth"]) + 2.0) ** 2
 
 
 def manytem_spec(n_prereq: int) -> ThemeSpec:
@@ -373,15 +425,16 @@ def manytem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "thick": "mean", "doi": "mean"},
         var0_fn=_manytem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 7.0),
+            "doi < depth | depth < 7",
+        ),
     )
 
 
 def _manytem_var0(a):
-    # var0 = (0.5*1.2*thick)^2 ; sentinel 100000 where depth < 7.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 7.0] = 100000.0
-    return var0
+    # var0 = (0.5*1.2*thick)^2 (depth < 7 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 def ttem_spec(n_prereq: int) -> ThemeSpec:
@@ -395,15 +448,16 @@ def ttem_spec(n_prereq: int) -> ThemeSpec:
         reducers={"depth": "mean", "thick": "mean", "doi": "mean"},
         var0_fn=_ttem_var0,
         kernel_fn=lambda a: np.fmax(a["depth"], 75.0),
-        mask_fn=lambda a: a["doi"] < a["depth"],
+        mask_fn=_described(
+            lambda a: (a["doi"] < a["depth"]) | (a["depth"] < 2.0),
+            "doi < depth | depth < 2",
+        ),
     )
 
 
 def _ttem_var0(a):
-    # var0 = (0.5*1.2*thick)^2 ; sentinel 10000 where depth < 2.
-    var0 = (0.5 * 1.2 * a["thick"]) ** 2
-    var0[a["depth"] < 2.0] = 10000.0
-    return var0
+    # var0 = (0.5*1.2*thick)^2 (depth < 2 is masked).
+    return (0.5 * 1.2 * a["thick"]) ** 2
 
 
 #: The built-in theme specs, keyed by the name a manifest uses in ``spec:``.

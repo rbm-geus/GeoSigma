@@ -124,9 +124,14 @@ def resolve_doi(
     # Resolve the regional fallback once (mean of finite reported DOIs).
     if fallback_doi is None:
         finite = doi[np.isfinite(doi)]
-        fallback_doi = (
-            float(finite.mean()) if finite.size else float(fallback_when_empty)
-        )
+        if finite.size:
+            fallback_doi = float(finite.mean())
+            fallback_source = "the mean of the reported doi"
+        else:
+            fallback_doi = float(fallback_when_empty)
+            fallback_source = "fallback_when_empty, as no doi was reported"
+    else:
+        fallback_source = "given as fallback_doi"
     fallback_doi = float(fallback_doi)
 
     if horizon_top is None:
@@ -147,4 +152,38 @@ def resolve_doi(
         est = np.where(thin, fallback_doi, np.minimum(fallback_doi, top))
 
     doi[missing] = est[missing]
+    _warn_filled(
+        doi.size,
+        int(missing.sum()),
+        int(np.isnan(doi).sum()),
+        fallback_doi,
+        fallback_source,
+        horizon_top is not None,
+    )
     return doi
+
+
+def _warn_filled(n_points, n_missing, n_left, fallback, source, with_horizon):
+    """Tell the user how many doi values were estimated and how."""
+    import warnings
+
+    from geosigma.themes.combine import ChoiceWarning
+
+    rule = (
+        "capped at the top of the conductive horizon where it is thick, "
+        "otherwise the fallback"
+        if with_horizon
+        else "the fallback (no conductive horizon given)"
+    )
+    left = f"; {n_left} stay NaN (undefined horizon)" if n_left else ""
+    warnings.warn(
+        f"resolve_doi: estimated doi for {n_missing - n_left} of the "
+        f"{n_missing} point(s) without one ({n_points} in total){left}. "
+        f"Rule: {rule}; fallback doi "
+        f"{fallback:.4g} m ({source}). This is the rule of the Danish MATLAB "
+        "code (get_*TEM_theme.m). An estimated doi is an interpretation, not "
+        "a measurement. The alternative is to leave doi missing and let the "
+        "theme omit those points (ThemeSpec.missing_doi='omit').",
+        ChoiceWarning,
+        stacklevel=3,
+    )
