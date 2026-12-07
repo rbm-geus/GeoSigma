@@ -341,8 +341,8 @@ def build_geophysics_themes(conf, grid_x, grid_y, n_layers, complexity, meta):
             spec = load_spec_yaml(spec_path)  # your own uncertainty model
         else:
             spec = resolve_theme_spec(
-                spec_ref, n_prereq, loaded.spec_params
-            )  # Danish built-in
+                spec_ref, n_prereq, loaded.spec_params, loaded.spec_options
+            )  # Danish built-in, with the manifest's spec_options applied
 
         grid = build_theme(loaded.data, spec, grid_x, grid_y, n_layers)
         themes[entry["name"]] = grid

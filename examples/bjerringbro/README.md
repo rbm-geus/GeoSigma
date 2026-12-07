@@ -149,7 +149,16 @@ Each manifest's `_notes` records the source file and how many soundings were kep
   Gaussian decay has not died out at the window edge (about 1 % of the sill
   at 600 m), so it is cut off along a square. MATLAB `get_well_theme.m`
   uses the same window and behaves the same way.
-- **Coverage is sparse.** Each geophysical method informs at most about 5 % of
+- **94 of the 495 SkyTEM soundings (19 %) are left out.** They have no doi in
+  the extract. The SkyTEM spec masks with doi, so without one GeoSigma cannot
+  tell which boundaries a sounding sees, and it does not make up a doi. The
+  run omits these soundings from the SkyTEM theme and says so in a warning.
+  This stays until the extract has been checked.
+- **PACES doi is ignored.** The PACES data carry a doi (7.9–26.3 m), but the
+  Danish PACES spec uses a fixed depth instead: a sounding informs only
+  boundaries deeper than 18 m. The run says so in a warning. To use the doi,
+  write your own spec; see `docs/theme_format.md`.
+- **Coverage is sparse.** Each geophysical method informs at most about 17 % of
   the cells per layer, so most of the area carries the model theme's background
   uncertainty (median std 6–28 m, increasing with depth).
 
