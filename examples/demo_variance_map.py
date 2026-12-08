@@ -81,7 +81,11 @@ rng = np.random.default_rng(42)
 # coordinate axes, so row 0 is the SOUTH edge; the GeoTIFFs are flipped to
 # north-up when written.
 meta = make_grid_meta(
-    ncols=100, nrows=100, dx=100.0, xllcorner=500000.0, yllcorner=6200000.0,
+    ncols=100,
+    nrows=100,
+    dx=100.0,
+    xllcorner=500000.0,
+    yllcorner=6200000.0,
     crs="EPSG:25832",
 )
 grid_x, grid_y, _, _ = grid_coordinates_from_esri_meta(meta)
@@ -116,9 +120,8 @@ DRAPE_DEPTH = 20.0  # m; e-folding depth of the terrain imprint on boundaries
 # Weight 1 for the top boundary (it drapes the terrain exactly), fading below.
 typical_depth = np.cumsum(TYPICAL_THICKNESS)
 drape = np.exp(-(typical_depth - typical_depth[0]) / DRAPE_DEPTH)
-bottom_stack = (
-    drape * (terrain[:, :, None] - cum_thickness)
-    + (1.0 - drape) * (regional[:, :, None] - cum_thickness)
+bottom_stack = drape * (terrain[:, :, None] - cum_thickness) + (1.0 - drape) * (
+    regional[:, :, None] - cum_thickness
 )
 # Keep every boundary below terrain and below the one above it.
 MIN_THICKNESS = 1.0  # m
@@ -344,8 +347,12 @@ for ax, grid, title in panels:
     if title.startswith("Combined"):
         # The 5 m standard-deviation contour on the combined map.
         ax.contour(
-            grid_x, grid_y, np.sqrt(grid), levels=STD_CONTOURS,
-            colors="w", linewidths=0.8,
+            grid_x,
+            grid_y,
+            np.sqrt(grid),
+            levels=STD_CONTOURS,
+            colors="w",
+            linewidths=0.8,
         )
 
 ax = axs[0, 4]
