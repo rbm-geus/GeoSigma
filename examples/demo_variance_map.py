@@ -256,7 +256,9 @@ themes["model"] = model_theme(
 data_themes = [themes["droneTEM"], themes["boreholes"]]
 # `prior` is required: the model theme is the background the data refine.
 combined = combine_variances(data_themes, prior=themes["model"])
-final = apply_floor(combined, minimum_map(terrain, bottom_stack))
+# The depth floor is a choice too: here no boundary std is below 1 % of its
+# depth below terrain (the Danish model's value, used for illustration).
+final = apply_floor(combined, minimum_map(terrain, bottom_stack, fraction=0.01))
 
 for name, grid in themes.items():
     informed = np.mean(grid < NODATA_VARIANCE, axis=(0, 1))

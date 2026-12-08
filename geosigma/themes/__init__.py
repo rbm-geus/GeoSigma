@@ -71,6 +71,7 @@ from .spec_io import (
     load_spec_yaml,
 )
 from .combine import (
+    DANISH_VARIANCE_FLOOR_FRACTION,
     ChoiceWarning,
     GeoSigmaWarning,
     apply_floor,
@@ -128,6 +129,7 @@ __all__ = [
     "model_theme",
     "DANISH_CLASS_FMIN",
     "DANISH_DEPTH_RAMP",
+    "DANISH_VARIANCE_FLOOR_FRACTION",
     "danish_well_range_model",
     "read_variance_stack",
     "write_variance_stack",

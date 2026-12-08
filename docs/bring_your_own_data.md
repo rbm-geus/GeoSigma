@@ -15,16 +15,17 @@ This document is the practitioner's guide to configuring a theme for your own
 region and data. It is organised around the **distinct scientific choices** a
 theme author must make. Each is a question that different geology or a different
 data type could reasonably answer differently; none is an implementation detail.
-There are thirteen, in three groups:
+There are fourteen, in three groups:
 
 - **Part A — choices expressed in the `ThemeSpec`** (eight). The spec is a plain
   dataclass; these are its fields and the formulae it carries.
 - **Part B — choices in the per-point preparation layer** (four). These are made
   *before* the spec is applied, when a raw source is turned into the point cloud
   and attributes the engine consumes.
-- **Part C — the choice made at combination** (one). How uncertain the model is
+- **Part C — the choices made at combination** (two). How uncertain the model is
   where no data say anything: the background variance (`prior`) that every
-  combined variance map needs.
+  combined variance map needs; and the depth floor, the smallest uncertainty a
+  boundary may have at its depth.
 
 Boreholes have a builder of their own (`build_well_theme`) rather than a
 `ThemeSpec`, so they are covered separately in **Part D — boreholes**, including
@@ -631,11 +632,11 @@ than reading a per-sounding value.
 
 ---
 
-# Part C — the choice made at combination
+# Part C — the choices made at combination
 
-Parts A and B configure one information source at a time. One choice belongs to
-none of them, because it is about the model rather than about any source, and it
-is made once, when the themes are combined.
+Parts A and B configure one information source at a time. Two choices belong to
+none of them, because they are about the model rather than about any source, and
+they are made once, when the themes are combined.
 
 ## Choice 13 — How uncertain is the model where no data say anything?
 
@@ -730,6 +731,49 @@ variance is `(0.5 · ramp)²`. These values are available as
 yourself.
 The model theme is always part of the Danish combination, so inside the
 modelled area the final variance map is bounded by it.
+
+The model theme is a floor on **certainty**: no cell is less certain than the
+prior. It is not a floor on variance; that is choice 14.
+
+## Choice 14 — The depth floor: how certain can a boundary be at its depth?
+
+**Question.** However close the data, is there a smallest uncertainty a layer
+boundary can have at a given depth? Choice 13 bounds the variance from above;
+this choice bounds it from below.
+
+**Parameter.** The required keyword `fraction` of
+`minimum_map(terrain, layer_bottoms, fraction=...)`, applied with
+`apply_floor(combined, min_map)`; on the command line, `--floor-fraction F` or
+`--no-floor` (one of the two is required). The floor is
+`(fraction · depth below terrain)²`: with `fraction=0.01`, no boundary has a
+standard deviation below 1 % of its depth. `fraction=0` (or `--no-floor`) means
+no floor. There is no default.
+
+**Why a floor.** The floor models uncertainty that builds up with depth in
+boreholes. A borehole that deviates from the vertical, and depths measured
+along it, put a deep boundary pick less precisely in place than a shallow one.
+At the terrain this uncertainty is zero, so the floor is zero there and grows
+linearly with depth. The floor also keeps very certain data points from locking
+the layer boundaries in the Gaussian simulation: a cell with a near-zero
+variance would force every realization through the same depth.
+
+**Where it applies.** The floor is meant for the borehole theme, but like the
+reference implementation (`Main.m`) GeoSigma applies it to the combined
+variance. In practice it only changes cells driven by boreholes: elsewhere the
+combined variance is already above it. If your borehole depths are measured
+precisely (for example surveyed, near-vertical holes), a smaller fraction, or no
+floor, may be the honest choice.
+
+```python
+from geosigma.themes import apply_floor, minimum_map
+
+final = apply_floor(combined, minimum_map(terrain, bottoms, fraction=0.01))
+```
+
+**Danish model, for illustration only.** The Danish national model uses
+`fraction = 0.01` (`get_minimum_map.m`), available as
+`geosigma.themes.DANISH_VARIANCE_FLOOR_FRACTION`. It is not a default and is
+used only if you pass it.
 
 ---
 
@@ -826,7 +870,7 @@ an alluvial basin. Each sounding reports an interpreted bedrock depth and a
 depth-of-investigation analogue. Bedrock is a single deepening surface, so we treat
 every modelled layer the same and use no complexity grid.
 
-We make each of the thirteen choices explicitly.
+We make each of the fourteen choices explicitly.
 
 ```python
 import numpy as np
@@ -980,6 +1024,11 @@ from geosigma.themes import combine_variances, constant_prior
 prior = constant_prior(np.array([8.0, 15.0, 25.0]) ** 2, shape=grid.shape[:2])
 final = combine_variances([grid], prior=prior)
 ```
+
+The basin example has no terrain or layer surfaces, so it skips the depth floor
+(**choice 14**). That is a choice too: refraction picks carry no borehole
+deviation, and the stated uncertainties are left as they are. With surfaces, the
+floor would be `apply_floor(final, minimum_map(terrain, bottoms, fraction=...))`.
 
 Every cell of `final` now carries a finite variance no larger than the prior:
 close to the refraction picks it is set by the survey, and far from them it

@@ -74,10 +74,10 @@ class KrigingWindow:
         :func:`geosigma.preprocess.clusters.cluster_stats`.
     sill : float
         This window's sill, sourced from ``modeltheme`` — the mean of the
-        model-theme variance floor over this window's active cells — **not**
-        from ``cluster_stats``. This matches ``local_kriger.m`` exactly: it
-        reads ``clustmods(:,2)`` for range but recomputes ``curvariance``
-        fresh as ``mean(modeltheme(i_buf))``, and never reads
+        model theme (the certainty floor, or prior) over this window's active
+        cells — **not** from ``cluster_stats``. This matches ``local_kriger.m``
+        exactly: it reads ``clustmods(:,2)`` for range but recomputes
+        ``curvariance`` fresh as ``mean(modeltheme(i_buf))``, and never reads
         ``clustmods(:,3)`` (the cluster sill).
     buffer_weight : ndarray, shape (n_cells,)
         This window's blend weight per cell, from
@@ -132,7 +132,7 @@ def build_windows(
         :func:`geosigma.preprocess.clusters.cluster_stats`. Only the range
         half is used here — see :attr:`KrigingWindow.sill`.
     modeltheme : ndarray, shape (ny, nx)
-        This layer's model-theme variance floor
+        This layer's model theme, the certainty floor or prior
         (:func:`geosigma.themes.model_theme`), the source of each window's
         sill.
 

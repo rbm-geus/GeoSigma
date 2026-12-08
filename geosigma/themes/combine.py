@@ -19,7 +19,9 @@ block), kept **verbatim**:
   enters as the required ``prior`` argument of :func:`combine_variances`; it is
   one more term in the precision sum and bounds the combined variance;
 * the result is floored from below by a depth-dependent minimum,
-  ``min_map = (0.01 * (terrain - layer_bottom))^2`` (``get_minimum_map.m``);
+  ``min_map = (fraction * (terrain - layer_bottom))^2`` (``get_minimum_map.m``,
+  where ``fraction`` is 0.01). The fraction is a required argument of
+  :func:`minimum_map`; the Danish value is :data:`DANISH_VARIANCE_FLOOR_FRACTION`;
 * :func:`corr_map` builds the zero-thickness tie grid from wells
   (``get_corr_maps.m``), used downstream to enforce pinch-outs.
 
@@ -34,6 +36,11 @@ import warnings
 import numpy as np
 
 from .base import NODATA_VARIANCE, require_ascending
+
+#: Depth floor of the Danish national model (``get_minimum_map.m``): the
+#: standard deviation of a layer boundary is at least 1 % of its depth below
+#: terrain. A named example for :func:`minimum_map`, never applied unless passed.
+DANISH_VARIANCE_FLOOR_FRACTION = 0.01
 
 
 class GeoSigmaWarning(UserWarning):
@@ -173,8 +180,21 @@ def informed_mask(themes):
     return np.any(informative, axis=-1)
 
 
-def minimum_map(terrain, layer_bottoms):
-    """Depth-dependent variance floor ``(0.01 * (terrain - bottom))^2`` per layer.
+def minimum_map(terrain, layer_bottoms, *, fraction):
+    """Depth-dependent variance floor ``(fraction * (terrain - bottom))^2`` per layer.
+
+    The floor says that no layer boundary is known better than a fixed fraction
+    of its depth below terrain, whatever the data say. It models uncertainty
+    that builds up with depth in boreholes: a borehole that deviates from the
+    vertical, and depths measured along it, put a deep pick less precisely in
+    place than a shallow one. At the terrain this uncertainty is zero, so the
+    floor is zero there. The floor also stops very certain data points from
+    locking the layer boundaries in the Gaussian simulation.
+
+    The floor is meant for the borehole theme, but like the MATLAB ``Main.m``
+    it is applied to the combined variance (:func:`apply_floor`). In practice it
+    only changes cells driven by boreholes: elsewhere the combined variance is
+    already above it.
 
     Parameters
     ----------
@@ -182,18 +202,27 @@ def minimum_map(terrain, layer_bottoms):
         Terrain / top-surface elevation.
     layer_bottoms : sequence of ndarray, each (ny, nx), or ndarray (ny, nx, n_layers)
         Bottom-surface elevation of each layer.
+    fraction : float
+        **Required, keyword-only.** The smallest standard deviation of a
+        boundary, as a fraction of its depth below terrain (0.01 = 1 %). There
+        is no default. :data:`DANISH_VARIANCE_FLOOR_FRACTION` (0.01) is the
+        Danish national model's value; pass it explicitly only if you mean to
+        use it. ``0`` gives a zero floor, i.e. no floor.
 
     Returns
     -------
     ndarray, shape (ny, nx, n_layers)
     """
+    fraction = float(fraction)
+    if not (np.isfinite(fraction) and fraction >= 0):
+        raise ValueError(f"fraction must be finite and >= 0, got {fraction!r}")
     terrain = np.asarray(terrain, dtype=float)
     if isinstance(layer_bottoms, np.ndarray) and layer_bottoms.ndim == 3:
         bottoms = layer_bottoms
     else:
         bottoms = np.stack([np.asarray(b, dtype=float) for b in layer_bottoms], axis=-1)
     depth = terrain[:, :, None] - bottoms
-    return (0.01 * depth) ** 2
+    return (fraction * depth) ** 2
 
 
 def apply_floor(variance, min_map):

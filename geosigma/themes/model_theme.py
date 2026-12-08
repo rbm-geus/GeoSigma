@@ -3,9 +3,14 @@
 # GeoSigma — original work.
 # Author:     Rasmus Bødker Madsen (rbm@geus.dk)
 # Co-authors: Frederik Falk; Claude (Anthropic)
-"""Model theme: a depth-dependent variance floor per modelling-area class.
+"""Model theme: a depth-dependent certainty floor (prior) per modelling-area class.
 
-Port of ``get_modeltheme.m``. Independently of the geophysical data, the
+Port of ``get_modeltheme.m``. The model theme is the model's background
+variance: it caps the combined variance from above (no cell is less certain
+than the prior), so it is a floor on certainty, not a floor on variance. The
+variance floor proper is :func:`~geosigma.themes.combine.minimum_map`.
+
+Independently of the geophysical data, the
 modelling area is classified into quality classes; each class sets a minimum
 variance at the surface that grows with depth via a two-segment linear ramp
 with a break at depth ``b``, then squared into a variance:
@@ -81,7 +86,7 @@ def model_theme(
     class_fmin,
     depth_ramp,
 ):
-    """Build the per-layer model-theme variance floor.
+    """Build the per-layer model theme: the certainty floor (prior).
 
     Parameters
     ----------

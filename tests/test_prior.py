@@ -166,7 +166,7 @@ def _write_inputs(tmp_path):
         argv += ["--bottom", str(b)]
     prior_dir = tmp_path / "prior"
     write_variance_stack(constant_prior([25.0, 400.0], (NY, NX)), meta, prior_dir)
-    return argv + ["--terrain", str(terrain)], prior_dir
+    return argv + ["--terrain", str(terrain), "--floor-fraction", "0.01"], prior_dir
 
 
 def test_cli_requires_a_background_choice(tmp_path):
