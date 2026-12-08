@@ -138,9 +138,7 @@ depth_grid = terrain[:, :, None] - bottom_stack
 # ``thick__L*`` is the thickness of the INVERSION layer that holds the
 # interpreted boundary, not the thickness of a hydrostratigraphic layer, so it
 # is always > 0 and grows with depth.
-INVERSION_INTERFACES = np.concatenate(
-    [[0.0], np.cumsum(2.0 * 1.1 ** np.arange(30))]
-)
+INVERSION_INTERFACES = np.concatenate([[0.0], np.cumsum(2.0 * 1.1 ** np.arange(30))])
 
 
 def inversion_layer_thickness(depth):
