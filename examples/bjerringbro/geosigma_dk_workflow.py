@@ -45,6 +45,7 @@ from geosigma.themes import (
     COMPLEXITY_ORDERS,
     DANISH_CLASS_FMIN,
     DANISH_DEPTH_RAMP,
+    DANISH_VARIANCE_FLOOR_FRACTION,
     NODATA_VARIANCE,
     WellSet,
     apply_floor,
@@ -456,7 +457,11 @@ def combine_and_export(themes, model_class, terrain, bottom_stack, meta, out_dir
     themes["model"] = prior
     all_themes = [*data_themes, prior]
     combined = combine_variances(data_themes, prior=prior)
-    final = apply_floor(combined, minimum_map(terrain, bottom_stack))
+    # Depth floor: the Danish model's value (std >= 1 % of depth below terrain).
+    final = apply_floor(
+        combined,
+        minimum_map(terrain, bottom_stack, fraction=DANISH_VARIANCE_FLOOR_FRACTION),
+    )
 
     # Outside the model (NaN surfaces) there is no variance.
     outside = ~np.isfinite(terrain[:, :, None] + bottom_stack)
