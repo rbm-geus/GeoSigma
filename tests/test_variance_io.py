@@ -184,7 +184,7 @@ def test_cli_combine_writes_variance_and_std(tmp_path):
 
     out = tmp_path / "out"
     argv = ["combine", "--no-prior", "--terrain", str(terrain_path)]
-    argv += ["--out", str(out)]
+    argv += ["--floor-fraction", "0.01", "--out", str(out)]
     for d in theme_dirs:
         argv += ["--theme", str(d)]
     for b in bottom_paths:
@@ -202,3 +202,62 @@ def test_cli_combine_writes_variance_and_std(tmp_path):
         np.testing.assert_allclose(
             std[informed[:, :, s]], np.sqrt(combined[:, :, s][informed[:, :, s]])
         )
+
+
+def _floor_inputs(tmp_path):
+    """Theme folders plus surfaces whose depth floor lies above every theme value."""
+    meta = _meta()
+    argv = ["combine", "--no-prior"]
+    for i, t in enumerate(_themes()):
+        d = tmp_path / f"theme{i}"
+        write_variance_stack(t, meta, d)
+        argv += ["--theme", str(d)]
+    surfaces = tmp_path / "surfaces"
+    # Bottoms 1e6 m below terrain: (0.01 * 1e6)^2 = 1e8 floors every cell.
+    (terrain_path,) = write_variance_stack(
+        np.zeros((NY, NX, 1)), meta, surfaces, prefix="terrain"
+    )
+    bottoms = np.full((NY, NX, NL), -1e6)
+    surf = ["--terrain", str(terrain_path)]
+    for b in write_variance_stack(bottoms, meta, surfaces, prefix="bottom"):
+        surf += ["--bottom", str(b)]
+    return argv, surf
+
+
+def test_cli_requires_a_floor_choice(tmp_path):
+    argv, surf = _floor_inputs(tmp_path)
+    with pytest.raises(SystemExit):
+        themes_cli([*argv, *surf, "--out", str(tmp_path / "out")])
+    with pytest.raises(SystemExit):  # both at once is not a choice
+        themes_cli(
+            [*argv, *surf, "--floor-fraction", "0.01", "--no-floor"]
+            + ["--out", str(tmp_path / "out")]
+        )
+
+
+def test_cli_floor_fraction_needs_surfaces_and_a_valid_value(tmp_path):
+    argv, surf = _floor_inputs(tmp_path)
+    out = ["--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit, match="--terrain and --bottom"):
+        themes_cli([*argv, "--floor-fraction", "0.01", *out])
+    with pytest.raises(SystemExit, match="fraction"):
+        themes_cli([*argv, *surf, "--floor-fraction", "-1", *out])
+
+
+def test_cli_no_floor_and_floor_fraction(tmp_path):
+    argv, surf = _floor_inputs(tmp_path)
+    combined = combine_variances(_themes(), prior=None)
+    # --no-floor needs no surfaces and writes the combined variance unchanged.
+    assert themes_cli([*argv, "--no-floor", "--out", str(tmp_path / "a")]) == 0
+    # --floor-fraction 0.01 raises every cell to the (huge) floor.
+    assert (
+        themes_cli(
+            [*argv, *surf, "--floor-fraction", "0.01", "--out", str(tmp_path / "b")]
+        )
+        == 0
+    )
+    for s in range(NL):
+        var_a, _ = _read_raw(tmp_path / "a" / f"variance_{s + 1:02d}.tif")
+        np.testing.assert_array_equal(var_a, combined[:, :, s].astype(np.float32))
+        var_b, _ = _read_raw(tmp_path / "b" / f"variance_{s + 1:02d}.tif")
+        np.testing.assert_allclose(var_b, 1e8)

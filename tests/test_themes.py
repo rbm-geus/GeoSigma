@@ -28,6 +28,7 @@ import pytest
 from geosigma.themes import (
     DANISH_CLASS_FMIN,
     DANISH_DEPTH_RAMP,
+    DANISH_VARIANCE_FLOOR_FRACTION,
     GeoSigmaWarning,
     NODATA_VARIANCE,
     ThemeData,
@@ -160,12 +161,27 @@ def test_combine_ignores_infinite_theme():
 def test_minimum_map_and_floor():
     terrain = np.array([[100.0]])
     bottom = np.array([[0.0]])  # depth 100 -> floor (0.01*100)^2 = 1.0
-    mm = minimum_map(terrain, [bottom])
+    mm = minimum_map(terrain, [bottom], fraction=DANISH_VARIANCE_FLOOR_FRACTION)
     assert mm.shape == (1, 1, 1)
     assert mm[0, 0, 0] == pytest.approx(1.0)
     # A variance below the floor is raised; one above is kept.
     assert apply_floor(np.array([[[0.2]]]), mm)[0, 0, 0] == pytest.approx(1.0)
     assert apply_floor(np.array([[[5.0]]]), mm)[0, 0, 0] == pytest.approx(5.0)
+    # Another fraction scales the floor: (0.03 * 100)^2 = 9.
+    mm3 = minimum_map(terrain, [bottom], fraction=0.03)
+    assert mm3[0, 0, 0] == pytest.approx(9.0)
+
+
+def test_minimum_map_fraction_is_required_and_checked():
+    terrain, bottom = np.array([[100.0]]), np.array([[0.0]])
+    with pytest.raises(TypeError):
+        minimum_map(terrain, [bottom])  # no default: the floor is a choice
+    assert DANISH_VARIANCE_FLOOR_FRACTION == 0.01
+    # 0 is allowed and gives no floor.
+    assert minimum_map(terrain, [bottom], fraction=0.0)[0, 0, 0] == 0.0
+    for bad in (-0.01, np.nan, np.inf):
+        with pytest.raises(ValueError, match="fraction"):
+            minimum_map(terrain, [bottom], fraction=bad)
 
 
 def test_corr_map_stamps_zero_thickness_wells():

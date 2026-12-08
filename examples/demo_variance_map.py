@@ -138,9 +138,7 @@ depth_grid = terrain[:, :, None] - bottom_stack
 # ``thick__L*`` is the thickness of the INVERSION layer that holds the
 # interpreted boundary, not the thickness of a hydrostratigraphic layer, so it
 # is always > 0 and grows with depth.
-INVERSION_INTERFACES = np.concatenate(
-    [[0.0], np.cumsum(2.0 * 1.1 ** np.arange(30))]
-)
+INVERSION_INTERFACES = np.concatenate([[0.0], np.cumsum(2.0 * 1.1 ** np.arange(30))])
 
 
 def inversion_layer_thickness(depth):
@@ -256,7 +254,9 @@ themes["model"] = model_theme(
 data_themes = [themes["droneTEM"], themes["boreholes"]]
 # `prior` is required: the model theme is the background the data refine.
 combined = combine_variances(data_themes, prior=themes["model"])
-final = apply_floor(combined, minimum_map(terrain, bottom_stack))
+# The depth floor is a choice too: here no boundary std is below 1 % of its
+# depth below terrain (the Danish model's value, used for illustration).
+final = apply_floor(combined, minimum_map(terrain, bottom_stack, fraction=0.01))
 
 for name, grid in themes.items():
     informed = np.mean(grid < NODATA_VARIANCE, axis=(0, 1))

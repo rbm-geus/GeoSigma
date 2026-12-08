@@ -10,9 +10,12 @@ Run as ``python -m geosigma.themes <command>``.
 ``combine``
     Combine several per-layer theme variance folders into a single final
     variance stack: parallel-precision combine, then floor by the
-    depth-dependent minimum map from terrain + layer bottoms. The model's
-    background variance must be chosen explicitly: ``--prior DIR`` (a
-    model-theme folder, combined as the prior) or ``--no-prior``. Writes the
+    depth-dependent minimum map from terrain + layer bottoms. Two choices
+    must be made explicitly: the model's background variance, ``--prior DIR``
+    (a model-theme folder, combined as the prior) or ``--no-prior``; and the
+    depth floor, ``--floor-fraction F`` (the smallest std as a fraction of the
+    depth below terrain; the Danish model uses 0.01) or ``--no-floor``.
+    ``--terrain`` and ``--bottom`` are needed only with a floor. Writes the
     handoff files (``variance_NN.tif``) and a GIS-ready standard-deviation
     copy (``std_NN.tif``, no-information cells as no-data). This stage is
     fully model-agnostic (it only reads variance GeoTIFFs + surfaces), so it
@@ -57,7 +60,25 @@ def _cmd_combine(args):
             raise SystemExit("prior folder is not grid-aligned with the theme grids")
 
     combined = combine_variances(theme_stacks, prior=prior)
+    floored = combined if args.no_floor else _floor(args, combined, ref_meta)
+    paths = write_variance_stack(floored, ref_meta, args.out, prefix=args.out_prefix)
+    write_display_stack(
+        floored,
+        ref_meta,
+        args.out,
+        informed=informed_mask(theme_stacks + ([] if prior is None else [prior])),
+        prefix=args.std_prefix,
+    )
+    print(
+        f"Wrote {len(paths)} layer(s) to {Path(args.out).resolve()} "
+        f"({args.out_prefix}_NN.tif + {args.std_prefix}_NN.tif)"
+    )
 
+
+def _floor(args, combined, ref_meta):
+    """Apply the depth floor ``(args.floor_fraction * depth)^2``."""
+    if args.terrain is None or not args.bottom:
+        raise SystemExit("--floor-fraction needs --terrain and --bottom")
     terrain, t_meta = load_geotiff_grid(args.terrain)
     if not grids_aligned(t_meta, ref_meta):
         raise SystemExit("terrain raster is not grid-aligned with the theme grids")
@@ -75,19 +96,11 @@ def _cmd_combine(args):
             f"{combined.shape[2]} layers in the themes"
         )
 
-    floored = apply_floor(combined, minimum_map(terrain, bottoms))
-    paths = write_variance_stack(floored, ref_meta, args.out, prefix=args.out_prefix)
-    write_display_stack(
-        floored,
-        ref_meta,
-        args.out,
-        informed=informed_mask(theme_stacks + ([] if prior is None else [prior])),
-        prefix=args.std_prefix,
-    )
-    print(
-        f"Wrote {len(paths)} layer(s) to {Path(args.out).resolve()} "
-        f"({args.out_prefix}_NN.tif + {args.std_prefix}_NN.tif)"
-    )
+    try:
+        min_map = minimum_map(terrain, bottoms, fraction=args.floor_fraction)
+    except ValueError as exc:
+        raise SystemExit(f"--floor-fraction: {exc}") from exc
+    return apply_floor(combined, min_map)
 
 
 def build_parser():
@@ -116,13 +129,28 @@ def build_parser():
         help="combine without a background variance (warns where cells are "
         "informed by no theme)",
     )
-    c.add_argument("--terrain", required=True, help="terrain / top-surface GeoTIFF")
+    floor = c.add_mutually_exclusive_group(required=True)
+    floor.add_argument(
+        "--floor-fraction",
+        type=float,
+        metavar="F",
+        help="depth floor: smallest std of a boundary as a fraction of its depth "
+        "below terrain (the Danish model uses 0.01); needs --terrain and --bottom",
+    )
+    floor.add_argument(
+        "--no-floor",
+        action="store_true",
+        help="do not floor the combined variance",
+    )
+    c.add_argument(
+        "--terrain", help="terrain / top-surface GeoTIFF (needed with a floor)"
+    )
     c.add_argument(
         "--bottom",
         action="append",
-        required=True,
         metavar="TIF",
-        help="layer bottom-surface GeoTIFF, in layer order (repeatable)",
+        help="layer bottom-surface GeoTIFF, in layer order (repeatable; needed "
+        "with a floor)",
     )
     c.add_argument(
         "--out", required=True, help="output folder for the final variance stack"
