@@ -215,13 +215,8 @@ borehole uncertainty tables (`Ks`, `gradients`) are the Danish values from
 the original MATLAB code (`get_well_theme.m`, 2023-06-27), given as an
 example, not as defaults.
 
-The borehole search area is larger than the model grid (x 536 000–546 000,
-y 6 250 000–6 260 000). [TODO: confirm the reason, e.g. a buffer so that
-boreholes just outside the grid are included.]
 
-The extract was made with this query. [TODO: confirm the spelling of the
-end-date column in the query as run (`drillenddate` here, `drilendate` in an
-earlier draft; the extract's header is `DRILLENDDATE`).]
+The extract was made with this query.
 ```sql
 SELECT
       [boreholeno],
@@ -229,7 +224,7 @@ SELECT
       [elevation],
       [xutm],
       [yutm],
-      [drillenddate],
+      [drilendate],
       [GEOM]
 FROM [pcjupiterxl].[dbo].[borehole]
 WHERE

@@ -353,8 +353,16 @@ def convert(
         & (head.y <= gy[-1] + meta["dy"] / 2)
     )
     head = head[inside]
-    # De-duplicate identical positions, keep the last (GEUS did the same).
-    head = head[~head.duplicated(subset=["x", "y"], keep="last")]
+    # De-duplicate identical positions, keep the last (GEUS did the same) -
+    # but if any duplicate at a position has a DOI, keep the last one that does.
+    if "doi" in head:
+        order = head.index
+        has_doi = pd.to_numeric(head.doi, errors="coerce").notna()
+        head = head.assign(_has_doi=has_doi).sort_values("_has_doi", kind="stable")
+        head = head[~head.duplicated(subset=["x", "y"], keep="last")]
+        head = head.drop(columns="_has_doi").reindex(order[order.isin(head.index)])
+    else:
+        head = head[~head.duplicated(subset=["x", "y"], keep="last")]
     print(
         f"{name}: {n_raw} soundings in file -> {len(head)} inside grid after "
         "de-duplication"
@@ -429,7 +437,8 @@ def convert(
     manifest = out_dir / f"{name}.manifest.yaml"
     year_note = f" year >= {min_year};" if min_year else ""
     filtering = (
-        f"inside model grid; de-duplicated on (x, y) keeping last;{year_note} "
+        f"inside model grid; de-duplicated on (x, y) keeping last "
+        f"(preferring soundings with a DOI);{year_note} "
         f"{n_raw} -> {len(head)} soundings"
     )
     depth_note = (
